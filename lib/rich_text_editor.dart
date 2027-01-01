@@ -37,6 +37,25 @@ class RichCanvasStyle {
   final bool readOnly;
   final String? imageDirectory;
   final void Function(int offset)? onRemoveImage;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is RichCanvasStyle &&
+          other.palette == palette &&
+          other.scale == scale &&
+          other.readOnly == readOnly &&
+          other.imageDirectory == imageDirectory &&
+          other.onRemoveImage == onRemoveImage;
+
+  @override
+  int get hashCode => Object.hash(
+        palette,
+        scale,
+        readOnly,
+        imageDirectory,
+        onRemoveImage,
+      );
 }
 
 /// 富文本正文流中的紧凑内联图片。
@@ -65,11 +84,17 @@ class RichInlineImageView extends StatelessWidget {
   Widget build(BuildContext context) {
     final src = image.ref.trim();
     final lower = src.toLowerCase();
+    // 内联图片只显示缩略图，按需限制解码尺寸，避免每次按键都把原尺寸大图
+    // 完整解码进内存（Android 9 等低内存设备上会造成明显卡顿与 GC 抖动）。
+    final cacheWidth = (boxWidth * 3).round();
+    final cacheHeight = (boxHeight * 3).round();
     Widget content;
     if (lower.startsWith('http://') || lower.startsWith('https://')) {
       content = Image.network(
         src,
         fit: BoxFit.contain,
+        cacheWidth: cacheWidth,
+        cacheHeight: cacheHeight,
         errorBuilder: (_, __, ___) => _broken(),
       );
     } else if (lower.startsWith('data:')) {
@@ -79,6 +104,8 @@ class RichInlineImageView extends StatelessWidget {
           : Image.memory(
               bytes,
               fit: BoxFit.contain,
+              cacheWidth: cacheWidth,
+              cacheHeight: cacheHeight,
               errorBuilder: (_, __, ___) => _broken(),
             );
     } else {
@@ -90,6 +117,8 @@ class RichInlineImageView extends StatelessWidget {
           ? Image.file(
               File(path),
               fit: BoxFit.contain,
+              cacheWidth: cacheWidth,
+              cacheHeight: cacheHeight,
               errorBuilder: (_, __, ___) => _broken(),
             )
           : _broken();
@@ -138,11 +167,19 @@ class RichInlineImageView extends StatelessWidget {
         color: palette.textSecondary,
       );
 
+  static final Map<String, Uint8List> _decodedDataCache = <String, Uint8List>{};
+
   static Uint8List? _decodeDataImage(String src) {
+    final cached = _decodedDataCache[src];
+    if (cached != null) return cached;
     final comma = src.indexOf(',');
     if (comma < 0 || !src.substring(0, comma).contains(';base64')) return null;
     try {
-      return base64Decode(src.substring(comma + 1));
+      final bytes = base64Decode(src.substring(comma + 1));
+      if (_decodedDataCache.length >= 12) {
+        _decodedDataCache.remove(_decodedDataCache.keys.first);
+      }
+      return _decodedDataCache[src] = bytes;
     } catch (_) {
       return null;
     }
@@ -159,12 +196,15 @@ class RichTextEditingController extends TextEditingController {
 
   RichDocument _doc;
   RichCanvasStyle? _canvasStyle;
+  final Map<RichSpanStyle, TextStyle> _spanStyleCache = <RichSpanStyle, TextStyle>{};
+  final Map<RichBlockKind, TextStyle> _lineStyleCache = <RichBlockKind, TextStyle>{};
 
   RichCanvasStyle? get canvasStyle => _canvasStyle;
 
   set canvasStyle(RichCanvasStyle? value) {
     if (_canvasStyle == value) return;
     _canvasStyle = value;
+    _lineStyleCache.clear();
     notifyListeners();
   }
 
@@ -227,13 +267,6 @@ class RichTextEditingController extends TextEditingController {
     notifyListeners();
   }
 
-  RichInlineImage? _imageAt(int offset) {
-    for (final image in _doc.images) {
-      if (image.offset == offset) return image;
-    }
-    return null;
-  }
-
   @override
   TextSpan buildTextSpan({
     required BuildContext? context,
@@ -243,31 +276,32 @@ class RichTextEditingController extends TextEditingController {
     final base = style ?? const TextStyle();
     if (text.isEmpty) return TextSpan(style: base, text: text);
     final doc = document;
+    final length = text.length;
 
-    final boundaries = <int>{0, text.length};
-    for (final range in doc.styles) {
-      if (range.start >= 0 && range.start <= text.length) {
-        boundaries.add(range.start);
-      }
-      if (range.end >= 0 && range.end <= text.length) {
-        boundaries.add(range.end);
-      }
+    // 只在真正改变渲染样式的位置切分：样式范围、图片、显式行格式、
+    // 行首前缀与 IME 组合区间。连续相同格式的行合并为一个 TextSpan，
+    // 大幅减少 Android 9 等低性能设备上每次输入的段落排版次数。
+    final boundaries = <int>{0, length};
+    final activeBoundaries = <RichStyleRange>[];
+    for (final range in doc.sortedStyles) {
+      if (range.start >= length) break;
+      if (range.end <= 0) continue;
+      activeBoundaries.add(range);
+      boundaries.add(range.start.clamp(0, length));
+      boundaries.add(range.end.clamp(0, length));
     }
+    final imageIndex = doc.imageIndex;
     for (final image in doc.images) {
-      if (image.offset >= 0 && image.offset < text.length) {
+      if (image.offset >= 0 && image.offset < length) {
         boundaries.add(image.offset);
         boundaries.add(image.offset + 1);
       }
     }
-    for (var i = 0; i < text.length; i++) {
-      if (text.codeUnitAt(i) == 10) {
-        boundaries.add(i);
-        boundaries.add(i + 1);
-      }
-    }
-    for (final start in doc.lineStarts) {
+    for (final start in doc.lineFormats.keys) {
+      if (start < 0 || start > length) continue;
+      boundaries.add(start);
       final prefix = doc.formatForLine(start).prefix;
-      if (prefix.isNotEmpty && start + prefix.length <= text.length) {
+      if (prefix.isNotEmpty && start + prefix.length <= length) {
         boundaries.add(start + prefix.length);
       }
     }
@@ -275,17 +309,31 @@ class RichTextEditingController extends TextEditingController {
         value.composing.isValid &&
         value.isComposingRangeValid;
     if (hasComposing) {
-      boundaries.add(value.composing.start);
-      boundaries.add(value.composing.end);
+      boundaries.add(value.composing.start.clamp(0, length));
+      boundaries.add(value.composing.end.clamp(0, length));
     }
 
     final points = boundaries.toList()..sort();
     final children = <InlineSpan>[];
+    final lineStarts = doc.lineStarts;
+    var lineIndex = 0;
+    var currentLineStart = 0;
+    var currentFormat = doc.formatForLine(0);
+    var styleCursor = 0;
+    final activeStyles = <RichStyleRange>[];
     for (var i = 0; i < points.length - 1; i++) {
       final from = points[i];
       final to = points[i + 1];
       if (to <= from) continue;
-      final image = _imageAt(from);
+      while (styleCursor < activeBoundaries.length &&
+          activeBoundaries[styleCursor].start <= from) {
+        activeStyles.add(activeBoundaries[styleCursor]);
+        styleCursor++;
+      }
+      if (activeStyles.isNotEmpty) {
+        activeStyles.removeWhere((range) => range.end <= from);
+      }
+      final image = imageIndex[from];
       if (image != null && to == from + 1) {
         children.add(WidgetSpan(
           alignment: PlaceholderAlignment.middle,
@@ -295,13 +343,20 @@ class RichTextEditingController extends TextEditingController {
         continue;
       }
       var inline = const RichSpanStyle();
-      for (final range in doc.styles) {
-        if (range.start <= from && range.end >= to) {
-          inline = inline.merge(range.style);
-        }
+      for (final range in activeStyles) {
+        if (range.end >= to) inline = inline.merge(range.style);
       }
-      final lineStart = doc.lineStartOf(from);
-      final format = _doc.formatForLine(lineStart);
+      // 分段按偏移递增，用单调游标替代每段重复二分查找行起点与行格式。
+      while (lineIndex + 1 < lineStarts.length &&
+          lineStarts[lineIndex + 1] <= from) {
+        lineIndex++;
+      }
+      final lineStart = lineStarts[lineIndex];
+      if (lineStart != currentLineStart) {
+        currentLineStart = lineStart;
+        currentFormat = doc.formatForLine(lineStart);
+      }
+      final format = currentFormat;
       final prefix = format.prefix;
       final isPrefix = prefix.isNotEmpty &&
           from >= lineStart &&
@@ -339,49 +394,63 @@ class RichTextEditingController extends TextEditingController {
   }
 
   TextStyle _lineStyleOf(RichLineFormat format) {
+    final cached = _lineStyleCache[format.kind];
+    if (cached != null) return cached;
     final scale = canvasStyle?.scale ?? 1.0;
     final palette = canvasStyle?.palette ?? const AppPalette.light();
+    final TextStyle result;
     switch (format.kind) {
       case RichBlockKind.heading1:
-        return TextStyle(
+        result = TextStyle(
             fontSize: 24 * scale,
             fontWeight: FontWeight.w700,
             color: palette.textStrong);
+        break;
       case RichBlockKind.heading2:
-        return TextStyle(
+        result = TextStyle(
             fontSize: 20 * scale,
             fontWeight: FontWeight.w700,
             color: palette.textStrong);
+        break;
       case RichBlockKind.heading3:
-        return TextStyle(
+        result = TextStyle(
             fontSize: 17 * scale,
             fontWeight: FontWeight.w700,
             color: palette.textStrong);
+        break;
       case RichBlockKind.code:
-        return TextStyle(
+        result = TextStyle(
             fontSize: 14 * scale,
             height: 1.6,
             color: palette.textBody,
             fontFamily: 'monospace');
+        break;
       case RichBlockKind.quote:
-        return TextStyle(
+        result = TextStyle(
             fontSize: 15 * scale,
             height: 1.7,
             color: palette.textSecondary);
+        break;
       default:
         // 正文颜色沿用 TextField 基础样式，避免盖掉暗色主题或调用方传入的默认色。
-        return TextStyle(fontSize: 16 * scale, height: 1.75);
+        result = TextStyle(fontSize: 16 * scale, height: 1.75);
     }
+    return _lineStyleCache[format.kind] = result;
   }
 
-  TextStyle _styleOf(RichSpanStyle style) => TextStyle(
-        color: style.color != null ? _parseColor(style.color) : null,
-        fontSize: style.fontSize,
-        fontWeight: style.bold ? FontWeight.w700 : null,
-        fontStyle: style.italic ? FontStyle.italic : null,
-        decoration: _decorationOf(style),
-        fontFamily: style.code ? 'monospace' : null,
-      );
+  TextStyle _styleOf(RichSpanStyle style) {
+    if (style.isEmpty) return const TextStyle();
+    final cached = _spanStyleCache[style];
+    if (cached != null) return cached;
+    return _spanStyleCache[style] = TextStyle(
+          color: style.color != null ? _parseColor(style.color) : null,
+          fontSize: style.fontSize,
+          fontWeight: style.bold ? FontWeight.w700 : null,
+          fontStyle: style.italic ? FontStyle.italic : null,
+          decoration: _decorationOf(style),
+          fontFamily: style.code ? 'monospace' : null,
+        );
+  }
 
   TextDecoration? _decorationOf(RichSpanStyle style) {
     final decorations = <TextDecoration>[];
@@ -480,6 +549,7 @@ class RichTextEditorState extends State<RichTextEditor> {
   late String _source;
   String _lastText = '';
   bool _updating = false;
+  late final void Function(int) _removeImageCallback = removeImageAt;
 
   @override
   void initState() {
@@ -517,7 +587,7 @@ class RichTextEditorState extends State<RichTextEditor> {
       scale: widget.scale,
       readOnly: widget.readOnly,
       imageDirectory: widget.imageDirectory,
-      onRemoveImage: removeImageAt,
+      onRemoveImage: _removeImageCallback,
     );
     _controller.canvasStyle = next;
   }
@@ -949,9 +1019,9 @@ class RichTextEditorState extends State<RichTextEditor> {
                     color: palette.textBody,
                   ),
                   decoration: InputDecoration(
-                    hintText: !widget.readOnly && _controller.text.isEmpty
-                        ? '开始输入正文，可设置字体颜色、插入或粘贴图片…'
-                        : null,
+                    hintText: widget.readOnly
+                        ? null
+                        : '开始输入正文，可设置字体颜色、插入或粘贴图片…',
                     border: InputBorder.none,
                     filled: false,
                     // 顶部留出足够余量，容纳内联图片相对文本行 middle 对齐的少量上溢，

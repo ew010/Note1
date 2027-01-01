@@ -69,6 +69,13 @@ class RichDocument {
   final Map<int, RichLineFormat> lineFormats;
   final List<RichInlineImage> images;
 
+  // 文档不可变，行起点等索引按需计算一次即可，避免每次按键重复 O(N) 扫描。
+  List<int>? _lineStartsCache;
+  List<int>? _formatKeysCache;
+  List<RichStyleRange>? _sortedStylesCache;
+  List<int>? _imageOffsetsCache;
+  Map<int, RichInlineImage>? _imageIndexCache;
+
   /// 把标准富文本 HTML 展平为连续文档。
   factory RichDocument.fromHtml(String html) {
     if (html.isEmpty) return RichDocument(text: '');
@@ -137,37 +144,90 @@ class RichDocument {
         images: images ?? this.images,
       );
 
-  /// 所有行的起始偏移。
+  /// 所有行的起始偏移（缓存，二分查找的基础）。
   List<int> get lineStarts {
+    final cached = _lineStartsCache;
+    if (cached != null) return cached;
     final result = <int>[0];
     for (var i = 0; i < text.length; i++) {
       if (text.codeUnitAt(i) == 10) result.add(i + 1);
     }
-    return result;
+    return _lineStartsCache = result;
   }
 
-  /// 给定字符偏移所在行的起始偏移。
+  /// 给定字符偏移所在行的起始偏移（在缓存行表上二分）。
   int lineStartOf(int offset) {
     final clamped = offset.clamp(0, text.length);
-    var start = 0;
-    for (var i = 0; i < clamped; i++) {
-      if (text.codeUnitAt(i) == 10) start = i + 1;
+    final starts = lineStarts;
+    var lo = 0;
+    var hi = starts.length - 1;
+    var ans = 0;
+    while (lo <= hi) {
+      final mid = (lo + hi) >> 1;
+      if (starts[mid] <= clamped) {
+        ans = starts[mid];
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
     }
-    return start;
+    return ans;
   }
+
+  /// 按起始偏移排序的行格式键（缓存）。
+  List<int> get _formatKeys {
+    final cached = _formatKeysCache;
+    if (cached != null) return cached;
+    return _formatKeysCache = lineFormats.keys.toList()..sort();
+  }
+
+  /// 按起始偏移排序的样式区间（缓存）。
+  List<RichStyleRange> get sortedStyles {
+    final cached = _sortedStylesCache;
+    if (cached != null) return cached;
+    final sorted = [...styles]..sort((a, b) => a.start.compareTo(b.start));
+    return _sortedStylesCache = sorted;
+  }
+
+  /// 图片偏移索引，替代每次线性扫描。
+  Map<int, RichInlineImage> get imageIndex {
+    final cached = _imageIndexCache;
+    if (cached != null) return cached;
+    return _imageIndexCache = {
+      for (final image in images) image.offset: image,
+    };
+  }
+
+  /// 排序后的图片偏移，用于按区间二分定位。
+  List<int> get _imageOffsets {
+    final cached = _imageOffsetsCache;
+    if (cached != null) return cached;
+    final sorted = images.map((image) => image.offset).toList()..sort();
+    return _imageOffsetsCache = sorted;
+  }
+
+  RichInlineImage? imageAt(int offset) => imageIndex[offset];
 
   /// 取某行的格式；未显式指定时继承上一行，形成自然的连续换行体验。
   RichLineFormat formatForLine(int lineStart) {
-    var best = lineFormats[lineStart];
-    if (best != null) return best;
+    final exact = lineFormats[lineStart];
+    if (exact != null) return exact;
+    final keys = _formatKeys;
+    var lo = 0;
+    var hi = keys.length - 1;
     var nearest = -1;
-    for (final entry in lineFormats.entries) {
-      if (entry.key < lineStart && entry.key > nearest) {
-        nearest = entry.key;
-        best = entry.value;
+    while (lo <= hi) {
+      final mid = (lo + hi) >> 1;
+      if (keys[mid] < lineStart) {
+        nearest = keys[mid];
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
       }
     }
-    return best ?? const RichLineFormat(RichBlockKind.paragraph);
+    return nearest >= 0
+        ? lineFormats[nearest]!
+        : const RichLineFormat(RichBlockKind.paragraph);
   }
 
   /// 按行首可见前缀校验显式格式；用户删掉前缀时把该行降级为正文。
@@ -193,10 +253,20 @@ class RichDocument {
   }
 
   int _lineEnd(int lineStart) {
-    for (var i = lineStart; i < text.length; i++) {
-      if (text.codeUnitAt(i) == 10) return i;
+    final starts = lineStarts;
+    var lo = 0;
+    var hi = starts.length - 1;
+    var ans = text.length;
+    while (lo <= hi) {
+      final mid = (lo + hi) >> 1;
+      if (starts[mid] <= lineStart) {
+        lo = mid + 1;
+      } else {
+        ans = starts[mid] - 1;
+        hi = mid - 1;
+      }
     }
-    return text.length;
+    return ans;
   }
 
   /// 将连续文本序列化回标准富文本 HTML，与现有解析/导出/搜索完全兼容。
@@ -257,17 +327,25 @@ class RichDocument {
 
   String _rangeToHtml(int start, int end) {
     if (end <= start) return '';
+    final sorted = sortedStyles;
+    final offsets = _imageOffsets;
+    final imageIndex = this.imageIndex;
     final boundaries = <int>{start, end};
-    for (final range in styles) {
-      if (range.end <= start || range.start >= end) continue;
+    final activeStyles = <RichStyleRange>[];
+    for (final range in sorted) {
+      if (range.end <= start) continue;
+      if (range.start >= end) break;
+      activeStyles.add(range);
       boundaries.add(range.start.clamp(start, end));
       boundaries.add(range.end.clamp(start, end));
     }
-    for (final image in images) {
-      if (image.offset >= start && image.offset < end) {
-        boundaries.add(image.offset);
-        boundaries.add(image.offset + 1);
-      }
+    var firstImage = 0;
+    while (firstImage < offsets.length && offsets[firstImage] < start) {
+      firstImage++;
+    }
+    for (var i = firstImage; i < offsets.length && offsets[i] < end; i++) {
+      boundaries.add(offsets[i]);
+      boundaries.add(offsets[i] + 1);
     }
     for (var i = start; i < end; i++) {
       if (text.codeUnitAt(i) == 10) boundaries.add(i);
@@ -278,7 +356,7 @@ class RichDocument {
       final from = points[i];
       final to = points[i + 1];
       if (to <= from) continue;
-      final image = _imageAt(from);
+      final image = imageIndex[from];
       if (image != null && to == from + 1) {
         buffer.write(
           '<img src="${_escapeHtml(image.ref)}" alt="${_escapeHtml(image.alt)}">',
@@ -286,7 +364,7 @@ class RichDocument {
         continue;
       }
       var style = const RichSpanStyle();
-      for (final range in styles) {
+      for (final range in activeStyles) {
         if (range.start <= from && range.end >= to) {
           style = style.merge(range.style);
         }
@@ -294,13 +372,6 @@ class RichDocument {
       buffer.write(spansToHtml([RichSpan(text.substring(from, to), style)]));
     }
     return buffer.toString();
-  }
-
-  RichInlineImage? _imageAt(int offset) {
-    for (final image in images) {
-      if (image.offset == offset) return image;
-    }
-    return null;
   }
 
   /// 提取各级标题在连续文本中的起始偏移，用于文档目录跳转。

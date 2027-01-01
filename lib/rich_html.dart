@@ -84,6 +84,31 @@ class RichSpanStyle {
       !strike &&
       !code &&
       link == null;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is RichSpanStyle &&
+          other.color == color &&
+          other.fontSize == fontSize &&
+          other.bold == bold &&
+          other.italic == italic &&
+          other.underline == underline &&
+          other.strike == strike &&
+          other.code == code &&
+          other.link == link;
+
+  @override
+  int get hashCode => Object.hash(
+        color,
+        fontSize,
+        bold,
+        italic,
+        underline,
+        strike,
+        code,
+        link,
+      );
 }
 
 /// 一段带样式的文字；当 [imageRef] 非空时表示正文流中的内联图片，

@@ -2443,6 +2443,64 @@ void main() {
 
       store.dispose();
     });
+
+    test('富文本长文档合并相同格式行并缓存样式，保持内容与内联图片完整', () {
+      final buffer = StringBuffer();
+      for (var i = 0; i < 150; i++) {
+        if (i > 0) buffer.write('\n');
+        buffer.write('第$i行连续画布正文内容');
+      }
+      final doc = RichDocument(text: buffer.toString());
+      final controller = RichTextEditingController(document: doc);
+      final span = controller.buildTextSpan(
+        context: null,
+        style: const TextStyle(),
+        withComposing: false,
+      );
+      expect(span.children!.length, lessThan(10));
+      expect(
+        span.children!.whereType<TextSpan>().map((s) => s.text).join(),
+        doc.text,
+      );
+      expect(doc.toHtml(), contains('<p>第0行连续画布正文内容</p>'));
+
+      final styled = doc
+          .setLineFormat(0, RichBlockKind.heading1)
+          .insertImage(20, 'images/a.png')
+          .document;
+      final styledController = RichTextEditingController(document: styled);
+      styledController.canvasStyle = const RichCanvasStyle(
+        palette: AppPalette.light(),
+        scale: 1.0,
+        readOnly: false,
+      );
+      final rendered = styledController.buildTextSpan(
+        context: null,
+        style: const TextStyle(),
+        withComposing: false,
+      );
+      expect(rendered.children!.whereType<WidgetSpan>().length, 1);
+      expect(rendered.children!.whereType<TextSpan>().first.style?.fontSize, 24);
+      expect(
+        rendered.children!.whereType<TextSpan>().map((s) => s.text).join(),
+        styled.text.replaceAll(richImagePlaceholder, ''),
+      );
+
+      styledController.canvasStyle = const RichCanvasStyle(
+        palette: AppPalette.light(),
+        scale: 1.2,
+        readOnly: false,
+      );
+      final rescaled = styledController.buildTextSpan(
+        context: null,
+        style: const TextStyle(),
+        withComposing: false,
+      );
+      expect(
+        rescaled.children!.whereType<TextSpan>().first.style?.fontSize,
+        closeTo(28.8, 0.001),
+      );
+    });
   });
 }
 
