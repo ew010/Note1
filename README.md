@@ -280,7 +280,7 @@ simple_note/
 
 ## 环境要求与本地开发
 
-- **Flutter**：`3.0.x`（Dart SDK `>=2.17.0 <3.0.0`）；CI 中固定为 `3.0.0`。
+- **Flutter**：`3.0.x`（Dart SDK `>=2.17.0 <3.0.0`）；CI 中分析与 Android/macOS 固定为 `3.0.0`，Windows 任务单独使用 `3.7.12`（兼容新版 runner 的 Visual Studio 2022）。
 - **Android**：Android SDK + JDK 11。
 - **Windows**：Windows 10/11 x64 + Visual Studio 2022「使用 C++ 的桌面开发」工作负载。
 - **macOS**：macOS + Xcode + CocoaPods。
@@ -326,7 +326,12 @@ bash macos/build_macos.sh
 
 ## GitHub Actions
 
-工作流文件：`.github/workflows/build.yml`，Flutter 版本由顶部 `FLUTTER_VERSION` 指定（当前 `3.0.0`）。
+工作流文件：`.github/workflows/build.yml`，Flutter 版本由顶部 `FLUTTER_VERSION` 指定（当前 `3.0.0`），Windows 任务使用 `FLUTTER_WINDOWS_VERSION`（当前 `3.7.12`）。
+
+CI 兼容性处理：
+
+- **Windows**：`windows-latest` 仅预装 Visual Studio 2022，而 Flutter 3.0 的桌面构建只识别 VS 2019，因此 Windows 任务使用支持 VS 2022 的 Flutter 3.7.12（Dart 2.19，与项目代码兼容）。
+- **macOS**：Flutter 3.0 生成的 `macos/Podfile` 与 `podhelper.rb` 使用了 Ruby 3.2 已移除的 `File.exists?`；Podfile 顶部已加入兼容方法，适配新版 macOS runner 的 Ruby 3.4 / CocoaPods 1.17。
 
 | 触发条件 | 执行内容 |
 | --- | --- |
