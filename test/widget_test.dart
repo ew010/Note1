@@ -1821,6 +1821,29 @@ void main() {
       expect(mdAsHtml, contains('<strong>粗体</strong>'));
     });
 
+    test('HTML 导出带 UTF-8 BOM 与 charset，中文不乱码且不泄漏内部占位符', () {
+      final note = Note(
+        title: '中文标题',
+        content: '<p>第一行\n第二行\uFFFC</p>',
+        format: NoteFormat.rich,
+      );
+      final html = noteToExport(note, NoteExportFormat.html);
+      expect(html, contains('<meta charset="utf-8">'));
+      expect(html, contains('<title>中文标题</title>'));
+      expect(html, contains('第一行<br>第二行'));
+      expect(html, isNot(contains('&lt;br&gt;')));
+      expect(html, isNot(contains('\uFFFC')));
+
+      final bytes = htmlFileBytes(html);
+      expect(bytes.sublist(0, 3), <int>[0xEF, 0xBB, 0xBF]);
+      expect(utf8.decode(bytes.sublist(3)), html);
+      expect(utf8.decode(bytes), contains('中文标题'));
+    });
+
+    test('spansToHtml 正确输出换行且不双重转义', () {
+      expect(spansToHtml([const RichSpan('甲\n乙')]), '甲<br>乙');
+    });
+
     test('单篇与文件夹导出 ZIP 按所选格式命名并打包图片', () async {
       final directory = await Directory.systemTemp.createTemp('simple_note_export_');
       addTearDown(() async {

@@ -473,8 +473,10 @@ class _HomePageState extends State<HomePage> {
               directory: imageDirectory,
             );
       if (imageNames.isNotEmpty) {
+        // 含图片时导出的是 ZIP 压缩包，必须使用 .zip 后缀，
+        // 否则保存成 .html/.md 后用文本编辑器打开会显示二进制乱码。
         final result = await exportBinaryFile(
-          fileName: '${safeFileName(note.title)}${format.extension}',
+          fileName: '${safeFileName(note.title)}_含图片.zip',
           bytes: buildNoteMarkdownZip(
             note,
             imageDirectory: imageDirectory,
@@ -483,7 +485,7 @@ class _HomePageState extends State<HomePage> {
           mimeType: 'application/zip',
           shareTitle: '${note.title}（含 ${imageNames.length} 张图片）',
         );
-        _showMessage('${result.message}（已连同 ${imageNames.length} 张图片导出）');
+        _showMessage('${result.message}（已连同 ${imageNames.length} 张图片打包，解压后打开其中的 ${format.extension} 文件）');
         return;
       }
       final result = await exportTextFile(

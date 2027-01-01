@@ -474,7 +474,7 @@ String spansToHtml(List<RichSpan> spans) {
       );
       continue;
     }
-    var out = _escapeHtml(span.text.replaceAll('\n', '<br>'));
+    var out = _escapeHtml(span.text).replaceAll('\n', '<br>');
     if (span.style.code) out = '<code>$out</code>';
     if (span.style.bold) out = '<strong>$out</strong>';
     if (span.style.italic) out = '<em>$out</em>';

@@ -55,7 +55,7 @@ enum NoteExportFormat {
       case NoteExportFormat.markdownPlain:
         return '忽略颜色与字号，仅保留通用 Markdown 语法，便于纯文本编辑器阅读';
       case NoteExportFormat.html:
-        return '独立 .html 文件，完整保留彩色排版、字号与内联图片';
+        return '独立 .html 文件（UTF-8 带 BOM），完整保留彩色排版、字号与内联图片，请用浏览器打开';
     }
   }
 }
@@ -81,6 +81,15 @@ String _escapeHtml(String value) => value
     .replaceAll('>', '&gt;')
     .replaceAll('"', '&quot;');
 
+/// UTF-8 BOM：Windows 记事本、Excel、WPS 等程序据此正确识别中文编码，
+/// 浏览器会自动忽略 BOM，不影响页面渲染。
+const List<int> utf8Bom = <int>[0xEF, 0xBB, 0xBF];
+
+List<int> htmlFileBytes(String content) => <int>[
+      ...utf8Bom,
+      ...utf8.encode(content),
+    ];
+
 String noteToMarkdown(Note note, {bool preserveRichStyles = true}) {
   final body = note.format == NoteFormat.rich && isRichHtml(note.content)
       ? richHtmlToMarkdown(note.content,
@@ -90,8 +99,12 @@ String noteToMarkdown(Note note, {bool preserveRichStyles = true}) {
 }
 
 String noteToHtml(Note note) {
+  // 富文本正文先做一次规范化解析/序列化，剔除编辑器内部占位符与非法标签，
+  // 确保导出的是能被浏览器直接正确渲染的标准 HTML。
   final body = note.format == NoteFormat.rich && isRichHtml(note.content)
-      ? note.content
+      ? serializeRichHtml(
+          parseRichHtml(note.content.replaceAll('\uFFFC', '')),
+        )
       : markdownToSimpleHtml(note.content);
   return '<!DOCTYPE html>\n'
       '<html lang="zh-CN">\n'
@@ -282,7 +295,9 @@ List<int> buildFolderMarkdownZip(
       index++;
       fileName = '${base}_$index${format.extension}';
     }
-    final bytes = utf8.encode(noteToExport(note, format));
+    final bytes = format == NoteExportFormat.html
+        ? htmlFileBytes(noteToExport(note, format))
+        : utf8.encode(noteToExport(note, format));
     archive.addFile(ArchiveFile(fileName, bytes.length, bytes));
     _addReferencedImages(
       archive,
@@ -302,7 +317,9 @@ List<int> buildNoteMarkdownZip(
 }) {
   final archive = Archive();
   final fileName = '${safeFileName(note.title)}${format.extension}';
-  final bytes = utf8.encode(noteToExport(note, format));
+  final bytes = format == NoteExportFormat.html
+      ? htmlFileBytes(noteToExport(note, format))
+      : utf8.encode(noteToExport(note, format));
   archive.addFile(ArchiveFile(fileName, bytes.length, bytes));
   _addReferencedImages(
     archive,
@@ -418,9 +435,12 @@ Future<ExportResult> exportTextFile({
   required String mimeType,
   String? shareTitle,
 }) {
+  final bytes = fileName.toLowerCase().endsWith('.html')
+      ? htmlFileBytes(content)
+      : utf8.encode(content);
   return exportBinaryFile(
     fileName: fileName,
-    bytes: utf8.encode(content),
+    bytes: bytes,
     mimeType: mimeType,
     shareTitle: shareTitle,
   );
