@@ -2,7 +2,7 @@
 
 一款**离线优先、无需账号、无服务器**的 Markdown 笔记应用，支持 **Android / Windows / macOS** 三端，基于 Flutter 3.0.x（Dart 2.17）构建。
 
-当前版本：**1.20.0（versionCode 24）** · 仓库：<https://github.com/ew010/Note1>
+当前版本：**1.21.0（versionCode 25）** · 仓库：<https://github.com/ew010/Note1>
 
 所有笔记默认保存在本机 SQLite 数据库中；只有当你主动使用「翻译」或「导入公众号文章」时才会发起网络请求。
 
@@ -48,7 +48,7 @@
 | 外观 | 跟随系统 / 浅色 / 深色 / 纯黑「黑暗模式」；正文字号 80%～160% 无级调节并持久化 |
 | 隐私 | 单篇笔记上锁，解锁密码采用随机盐 + 12000 轮 HMAC-SHA256 迭代存储 |
 | 导入 | `.md` / `.markdown` 批量导入、公众号文章链接导入、完整备份（JSON / ZIP）恢复 |
-| 翻译 | 谷歌翻译，支持 9 种目标语言、长文分块、暂停、查看已译内容、断点续翻 |
+| 翻译 | 谷歌翻译，支持 9 种目标语言、长文分块、自动重试、系统/自定义代理、暂停与断点续翻 |
 | 导出 | 单篇 Markdown（含图片 ZIP）、文件夹 Markdown ZIP、完整备份（JSON / ZIP） |
 | 存储 | SQLite（WAL 模式）+ 元数据缓存 + SQL 侧搜索，旧版 SharedPreferences 数据自动迁移 |
 | 平台 | Android APK、Windows x64 免安装便携包、macOS 应用；CI 自动构建 |
@@ -157,7 +157,8 @@
 
 - 入口：笔记页三点菜单 →「翻译」。使用谷歌翻译非官方接口 `translate.googleapis.com/translate_a/single`（`client=gtx`，自动检测源语言），**不是官方 Cloud Translation API**，需要当前网络可访问 Google 服务。
 - 支持 9 种目标语言：简体中文、繁體中文、English、日本語、한국어、Français、Deutsch、Español、Русский；根据正文中文占比自动推荐目标语言（中文内容默认译为英文，其他默认译为简体中文）。
-- 长文按行拆分为约 **1200 字/段**，超长行按标点优先切分，每段单独请求（12 秒超时），保留换行结构，避免单个 GET 请求过长或卡死。
+- 长文按行拆分为约 **1200 字/段**，超长行按标点优先切分，每段单独请求（20 秒超时，超时/连接失败/HTTP 429 自动重试 2 次），保留换行结构，避免单个 GET 请求过长或卡死。
+- **代理支持**：Windows / macOS / Android 的 Dart HTTP 客户端默认不读取系统代理，翻译弹窗提供「代理设置」，可填写 HTTP 代理（如 `127.0.0.1:7890`，留空则自动读取 Windows 系统代理或 `HTTPS_PROXY` 等环境变量）并持久化；遇到谷歌 302 验证跳转时会明确提示「触发访问验证」。
 - **暂停与断点续翻**：可随时点击「暂停翻译」，实时查看已译内容；进度（已完成段数、已译文本、检测语言、原文 SHA-256 指纹）保存到 `SharedPreferences`（`translation_checkpoint_<noteId>`），关闭 App 后仍可继续。原文或目标语言变化后旧断点自动失效，也可手动「放弃断点，重新开始」。
 - 译文可**另存为新笔记**（标题追加「（译文）」，只读状态下只能选此项）或**替换当前正文**（仅编辑模式下可选）。
 
@@ -245,10 +246,11 @@ simple_note/
 │   ├── translation_service.dart  谷歌翻译请求、分块、语言列表与指纹
 │   ├── translation_dialog.dart   翻译弹窗、暂停、断点续翻与译文保存
 │   ├── translation_checkpoint.dart 翻译断点模型与本地存储
+│   ├── translation_proxy.dart    系统/自定义代理检测与翻译 HTTP 客户端
 │   ├── wechat_import.dart        公众号链接提取、HTML 抓取与 Markdown 转换
 │   └── wechat_import_dialog.dart 公众号导入弹窗
 ├── test/
-│   └── widget_test.dart          41 项单元与 Widget 测试
+│   └── widget_test.dart          44 项单元与 Widget 测试
 ├── android/                      Android 工程（包名 com.localnote.simple_note，INTERNET 权限）
 ├── windows/                      Windows 工程（含 runner/sqlite3.dll 与 CMake 安装规则）
 ├── macos/                        macOS 工程（Podfile、entitlements、构建脚本）
@@ -343,12 +345,12 @@ CI 兼容性处理：
 ### 发布新版本
 
 ```bash
-# 1. 更新 pubspec.yaml 的 version（如 1.20.0+24）
+# 1. 更新 pubspec.yaml 的 version（如 1.21.0+25）
 # 2. 同步 README.md 与 windows/runner/Runner.rc 中的版本号
-git add -A && git commit -m "发布 v1.20.0"
-git tag v1.20.0
+git add -A && git commit -m "发布 v1.21.0"
+git tag v1.21.0
 git push origin main
-git push origin v1.20.0
+git push origin v1.21.0
 ```
 
 > 如果新版 macOS runner 的 Xcode 与 Flutter 3.0.0 不兼容，可在 workflow 中调整 `FLUTTER_VERSION` 或固定 `macos-latest` 的运行器版本。
@@ -367,7 +369,7 @@ git push origin v1.20.0
 ## 已知限制
 
 1. **链接导入范围**：仅支持微信公众号文章链接（`mp.weixin.qq.com`），不支持通用网页、需登录或 JavaScript 动态渲染的页面；部分公众号图片可能有防盗链，在本机预览或外部 Markdown 编辑器中需要同源 Referer。
-2. **翻译依赖网络**：使用非官方谷歌翻译接口，国内网络可能无法直连；超时/失败时会提示，已翻译的分段会保存为断点供后续重试。
+2. **翻译依赖网络**：使用非官方谷歌翻译接口，国内网络可能无法直连或被谷歌风控（302 验证）；可在翻译弹窗「代理设置」中填写本机 HTTP 代理，超时/失败时会提示，已翻译的分段会保存为断点供后续重试。
 3. **删除不可恢复**：目前删除笔记或文件夹为永久删除，暂无回收站；建议定期导出完整备份。
 4. **密码不可找回**：忘记解锁密码后无法打开已上锁笔记，只能通过备份恢复或删除对应笔记。
 5. **源码编辑大文档**：预览已做分段懒加载，但超过 3 万字的单篇笔记在源码模式下仍可能卡顿，界面会给出提示。
@@ -378,7 +380,7 @@ git push origin v1.20.0
 
 ## 测试
 
-`test/widget_test.dart` 包含 **41 项**自动化测试，覆盖：
+`test/widget_test.dart` 包含 **44 项**自动化测试，覆盖：
 
 - 文件夹与笔记 CRUD、搜索（含特殊字符与上锁笔记）、旧版 SharedPreferences 数据迁移；
 - SQLite 3000 篇笔记批量导入、搜索与增量更新；
@@ -386,7 +388,7 @@ git push origin v1.20.0
 - 文档目录解析（忽略代码块）、跳转、分段懒加载；
 - 图片插入、引用解析、占位渲染及备份 ZIP 打包/恢复；
 - 公众号嵌套样式章节、装饰图片与图片地址转换；
-- 翻译分块、暂停/断点续翻与语言推荐；
+- 翻译分块、暂停/断点续翻、超时重试、代理偏好与 302 风控识别；
 - 顶部多标签切换与关闭、窄屏单三点菜单、笔记页菜单项校验。
 
 ```bash

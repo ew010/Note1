@@ -23,6 +23,7 @@ import 'package:simple_note/storage.dart';
 import 'package:simple_note/theme.dart';
 import 'package:simple_note/translation_checkpoint.dart';
 import 'package:simple_note/translation_dialog.dart';
+import 'package:simple_note/translation_proxy.dart';
 import 'package:simple_note/translation_service.dart';
 import 'package:simple_note/wechat_import.dart';
 
@@ -1502,6 +1503,82 @@ void main() {
     expect(importMs, lessThan(30000));
     expect(searchMs, lessThan(5000));
     store.dispose();
+  });
+
+  group('翻译超时与代理设置', () {
+    setUp(() {
+      SharedPreferences.setMockInitialValues({});
+    });
+
+    test('代理地址规范化并持久化偏好', () async {
+      expect(normalizeProxyAddress('127.0.0.1:7890'), '127.0.0.1:7890');
+      expect(normalizeProxyAddress('http://127.0.0.1:7890'), '127.0.0.1:7890');
+      expect(normalizeProxyAddress('  https://proxy.example.com:8080  '),
+          'proxy.example.com:8080');
+      expect(normalizeProxyAddress(''), isNull);
+      expect(normalizeProxyAddress('http://'), isNull);
+      expect(normalizeProxyAddress('not-a-proxy'), 'not-a-proxy:80');
+
+      expect(await loadTranslationProxy(), '');
+      await saveTranslationProxy('http://127.0.0.1:7890');
+      expect(await loadTranslationProxy(), '127.0.0.1:7890');
+      await saveTranslationProxy('');
+      expect(await loadTranslationProxy(), '');
+    });
+
+    test('翻译请求超时后自动重试并成功', () async {
+      var attempts = 0;
+      final client = MockClient((request) async {
+        attempts++;
+        if (attempts == 1) throw TimeoutException('request timed out');
+        return http.Response(
+          jsonEncode([
+            [
+              ['你好', 'hello']
+            ],
+            null,
+            'en'
+          ]),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+      });
+
+      final result = await translateWithGoogle(
+        'hello',
+        targetLanguage: 'zh-CN',
+        client: client,
+        retryDelay: const Duration(milliseconds: 1),
+      );
+      expect(attempts, 2);
+      expect(result.text, '你好');
+    });
+
+    test('谷歌翻译 302 风控跳转给出明确提示', () async {
+      final client = MockClient((request) async => http.Response(
+            '<HTML><TITLE>302 Moved</TITLE></HTML>',
+            302,
+            headers: {
+              'location':
+                  'https://www.google.com/sorry/index?continue=translate',
+            },
+          ));
+      await expectLater(
+        translateWithGoogle(
+          'hello',
+          targetLanguage: 'zh-CN',
+          client: client,
+          maxRetries: 0,
+        ),
+        throwsA(
+          isA<TranslationException>().having(
+            (error) => error.message,
+            'message',
+            contains('访问验证'),
+          ),
+        ),
+      );
+    });
   });
 }
 

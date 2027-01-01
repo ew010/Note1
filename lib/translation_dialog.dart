@@ -3,6 +3,7 @@ import 'package:http/http.dart' as http;
 
 import 'theme.dart';
 import 'translation_checkpoint.dart';
+import 'translation_proxy.dart';
 import 'translation_service.dart';
 
 typedef TranslationTask = Future<TranslationResult> Function(
@@ -62,6 +63,7 @@ class _TranslationDialogState extends State<TranslationDialog> {
   TranslationCheckpoint? checkpoint;
   int completedChunks = 0;
   int totalChunks = 0;
+  String customProxy = '';
   http.Client? _client;
 
   @override
@@ -69,6 +71,9 @@ class _TranslationDialogState extends State<TranslationDialog> {
     super.initState();
     targetLanguage = suggestTargetLanguage(widget.sourceText);
     _restoreCheckpoint();
+    loadTranslationProxy().then((value) {
+      if (mounted) setState(() => customProxy = value);
+    });
   }
 
   @override
@@ -169,12 +174,69 @@ class _TranslationDialogState extends State<TranslationDialog> {
     });
   }
 
+  Future<void> _editProxy() async {
+    final controller = TextEditingController(text: customProxy);
+    final saved = await showDialog<String>(
+      context: context,
+      builder: (context) {
+        final palette = AppPalette.of(context);
+        return AlertDialog(
+          title: const Text('翻译代理设置'),
+          content: SizedBox(
+            width: 380,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Windows 端默认不读取系统代理。若直连谷歌翻译超时，可填写本机代理'
+                  '（例如 127.0.0.1:7890）；留空则自动读取系统代理或环境变量。',
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: palette.textSecondary,
+                    height: 1.45,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: controller,
+                  decoration: const InputDecoration(
+                    labelText: 'HTTP 代理地址',
+                    hintText: '127.0.0.1:7890',
+                    border: OutlineInputBorder(),
+                  ),
+                  autofocus: true,
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('取消'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(context, controller.text),
+              child: const Text('保存'),
+            ),
+          ],
+        );
+      },
+    );
+    controller.dispose();
+    if (saved == null || !mounted) return;
+    final normalized = normalizeProxyAddress(saved);
+    await saveTranslationProxy(saved);
+    if (!mounted) return;
+    setState(() => customProxy = normalized ?? '');
+  }
+
   Future<void> runTranslation({bool resume = false}) async {
     if (loading) return;
     final activeCheckpoint = resume ? checkpoint : null;
     _pauseRequested = false;
     _client?.close();
-    _client = http.Client();
+    _client = await createTranslationHttpClient(customProxy: customProxy);
     setState(() {
       loading = true;
       paused = false;
@@ -387,7 +449,28 @@ class _TranslationDialogState extends State<TranslationDialog> {
                         });
                       },
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Icon(Icons.vpn_key_outlined,
+                      size: 16, color: palette.textMuted),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      customProxy.isEmpty ? '代理：自动检测系统代理' : '代理：$customProxy',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 12, color: palette.textMuted),
+                    ),
+                  ),
+                  TextButton(
+                    key: const Key('translation-proxy'),
+                    onPressed: loading ? null : _editProxy,
+                    child: const Text('代理设置'),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
               Wrap(
                 spacing: 10,
                 runSpacing: 8,

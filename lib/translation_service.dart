@@ -162,7 +162,9 @@ Future<TranslationResult> translateWithGoogle(
   required String targetLanguage,
   http.Client? client,
   int maxCharsPerRequest = 1200,
-  Duration timeoutPerRequest = const Duration(seconds: 12),
+  Duration timeoutPerRequest = const Duration(seconds: 20),
+  int maxRetries = 2,
+  Duration retryDelay = const Duration(milliseconds: 900),
   void Function(int current, int total)? onProgress,
   int startChunk = 0,
   String initialText = '',
@@ -219,42 +221,79 @@ Future<TranslationResult> translateWithGoogle(
         },
       );
 
-      final http.Response response;
-      try {
-        response = await httpClient.get(
-          uri,
-          headers: const {
-            'User-Agent':
-                'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 '
-                    '(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36',
-            'Accept': 'application/json,text/plain,*/*',
-            'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.6',
-          },
-        ).timeout(timeoutPerRequest);
-      } catch (error) {
+      const requestHeaders = <String, String>{
+        'User-Agent': 'Mozilla/5.0 (Linux; Android 13; Pixel 7) '
+            'AppleWebKit/537.36 (KHTML, like Gecko) '
+            'Chrome/120.0.0.0 Mobile Safari/537.36',
+        'Accept': 'application/json,text/plain,*/*',
+        'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.6',
+      };
+      final attempts = maxRetries < 0 ? 1 : maxRetries + 1;
+      http.Response? response;
+      for (var attempt = 0; attempt < attempts; attempt++) {
         if (shouldStop?.call() == true) {
           throw pausedException();
         }
-        if (error is TimeoutException) {
-          throw const TranslationException(
-            '翻译请求超时，可能是当前网络无法访问谷歌翻译，请检查网络后重试',
-          );
+        try {
+          final candidate = await httpClient
+              .get(uri, headers: requestHeaders)
+              .timeout(timeoutPerRequest);
+          if (candidate.statusCode == 429 && attempt + 1 < attempts) {
+            await Future<void>.delayed(retryDelay * (attempt + 1));
+            continue;
+          }
+          response = candidate;
+          break;
+        } catch (error) {
+          if (shouldStop?.call() == true) {
+            throw pausedException();
+          }
+          if (error is TimeoutException ||
+              error is SocketException ||
+              error is http.ClientException) {
+            if (attempt + 1 < attempts) {
+              await Future<void>.delayed(retryDelay * (attempt + 1));
+              continue;
+            }
+            if (error is TimeoutException) {
+              throw TranslationException(
+                '翻译请求超时（已尝试 $attempts 次），可能是当前网络无法访问谷歌翻译；'
+                '可在翻译弹窗「代理设置」中填写代理地址后重试',
+              );
+            }
+            throw const TranslationException(
+              '无法连接谷歌翻译，请确认网络可以访问 Google 服务，'
+              '或在「代理设置」中填写代理地址',
+            );
+          }
+          rethrow;
         }
-        if (error is SocketException || error is http.ClientException) {
-          throw const TranslationException(
-            '无法连接谷歌翻译，请确认当前网络可以访问 Google 服务',
-          );
-        }
-        rethrow;
       }
 
-      if (response.statusCode != 200) {
+      final reply = response!;
+      if (reply.statusCode >= 300 && reply.statusCode < 400) {
+        final location = reply.headers['location'] ?? '';
+        if (location.contains('sorry') || location.contains('google.com')) {
+          throw const TranslationException(
+            '谷歌翻译触发了访问验证，请稍后重试或在「代理设置」中配置代理',
+          );
+        }
         throw TranslationException(
-          '谷歌翻译暂时不可用（HTTP ${response.statusCode}），请稍后重试',
+          '谷歌翻译请求被重定向（HTTP ${reply.statusCode}），请配置代理后重试',
+        );
+      }
+      if (reply.statusCode == 429) {
+        throw const TranslationException(
+          '谷歌翻译请求过于频繁（HTTP 429），请稍后重试',
+        );
+      }
+      if (reply.statusCode != 200) {
+        throw TranslationException(
+          '谷歌翻译暂时不可用（HTTP ${reply.statusCode}），请稍后重试',
         );
       }
 
-      final parsed = _parseGoogleResponse(response.bodyBytes);
+      final parsed = _parseGoogleResponse(reply.bodyBytes);
       if (parsed.detectedLanguage.isNotEmpty) {
         detectedLanguage = parsed.detectedLanguage;
       }
