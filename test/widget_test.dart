@@ -1,0 +1,1370 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:archive/archive.dart' as archive;
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:simple_note/document_outline.dart';
+import 'package:simple_note/export_service.dart';
+import 'package:simple_note/font_scale.dart';
+import 'package:simple_note/main.dart';
+import 'package:simple_note/markdown_format.dart';
+import 'package:simple_note/markdown_import.dart';
+import 'package:simple_note/markdown_preview.dart';
+import 'package:simple_note/models.dart';
+import 'package:simple_note/note_images.dart';
+import 'package:simple_note/security.dart';
+import 'package:simple_note/storage.dart';
+import 'package:simple_note/theme.dart';
+import 'package:simple_note/translation_checkpoint.dart';
+import 'package:simple_note/translation_dialog.dart';
+import 'package:simple_note/translation_service.dart';
+import 'package:simple_note/wechat_import.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  TranslationTask simpleTask(
+    Future<TranslationResult> Function(
+      String text, {
+      required String targetLanguage,
+    })
+        fn,
+  ) {
+    return (
+      String text, {
+      required String targetLanguage,
+      int startChunk = 0,
+      String initialText = '',
+      String initialDetectedLanguage = '',
+      void Function(
+        int completed,
+        int total,
+        String translatedSoFar,
+        String detectedLanguage,
+      )?
+          onChunkDone,
+      bool Function()? shouldStop,
+    }) =>
+        fn(text, targetLanguage: targetLanguage);
+  }
+
+  test('备份数据可以完整序列化和恢复', () {
+    final database = NoteDatabase.seed();
+    final restored = NoteDatabase.fromJson(
+      Map<String, dynamic>.from(jsonDecode(jsonEncode(database.toJson()))),
+    );
+
+    expect(restored.folders.length, database.folders.length);
+    expect(restored.notes.length, database.notes.length);
+    expect(restored.notes.first.title, database.notes.first.title);
+    expect(restored.notes.first.content, database.notes.first.content);
+    expect(restored.notes.first.folderId, database.notes.first.folderId);
+  });
+
+  test('文件夹、只读与备份导入导出工作正常', () async {
+    SharedPreferences.setMockInitialValues({});
+    final store = await NoteStore.load();
+    final folder = store.addFolder('测试文件夹');
+    final note = store.createNote(folderId: folder.id);
+    expect(note.isReadOnly, isTrue);
+    store.updateNote(note, title: '测试标题', content: '测试正文');
+    store.setReadOnly(note.id, true);
+    store.setLocked(note.id, true);
+
+    final exported = store.exportJson();
+    final imported = await NoteStore.load();
+    await imported.importJson(exported, replace: true);
+
+    final restoredNote =
+        imported.database.notes.where((item) => item.title == '测试标题').first;
+    expect(restoredNote.content, '测试正文');
+    expect(restoredNote.isReadOnly, isTrue);
+    expect(restoredNote.isLocked, isTrue);
+    expect(restoredNote.folderId, isNotNull);
+
+    store.dispose();
+    imported.dispose();
+  });
+
+  test('Markdown 解析支持 front matter、一级标题和文件名回退', () {
+    final frontMatter = parseMarkdown(
+      '---\ntitle: "工作周报"\ntags: [work]\n---\n\n# 正文标题\n\n- 完成 A\n',
+      fileName: 'weekly.md',
+    );
+    expect(frontMatter.title, '工作周报');
+    expect(frontMatter.content, '- 完成 A');
+
+    final heading = parseMarkdown(
+      '\uFEFF# **导入标题**\r\n\r\n第一段\r\n第二段',
+      fileName: 'note.md',
+    );
+    expect(heading.title, '导入标题');
+    expect(heading.content, '第一段\n第二段');
+
+    final fallback = parseMarkdown(
+      '## 小标题\n\n正文保持不变',
+      fileName: '我的-笔记.md',
+    );
+    expect(fallback.title, '我的-笔记');
+    expect(fallback.content, '## 小标题\n\n正文保持不变');
+  });
+
+  test('Markdown 批量导入到指定文件夹', () async {
+    SharedPreferences.setMockInitialValues({});
+    final store = await NoteStore.load();
+    final folder = store.addFolder('Markdown');
+
+    final imported = store.importMarkdown(
+      const [
+        MarkdownDraft(sourceName: 'a.md', title: '文档 A', content: '正文 A'),
+        MarkdownDraft(sourceName: 'b.md', title: '文档 B', content: '正文 B'),
+      ],
+      folderId: folder.id,
+    );
+
+    expect(imported.length, 2);
+    expect(imported.every((note) => note.folderId == folder.id), isTrue);
+    expect(imported.every((note) => note.isReadOnly), isTrue);
+    expect(store.database.notes.any((note) => note.title == '文档 A'), isTrue);
+    expect(store.database.notes.any((note) => note.title == '文档 B'), isTrue);
+
+    store.dispose();
+  });
+
+  test('文件夹 Markdown 导出生成 ZIP 并处理同名文件', () {
+    final notes = [
+      Note(title: '同名笔记', content: '第一篇'),
+      Note(title: '同名笔记', content: '第二篇'),
+      Note(title: '含/非法:字符', content: '第三篇'),
+    ];
+
+    final bytes = buildFolderMarkdownZip(notes);
+    final decoded = archive.ZipDecoder().decodeBytes(bytes);
+    final files = decoded.files.map((file) => file.name).toList();
+
+    expect(files, ['同名笔记.md', '同名笔记_2.md', '含_非法_字符.md']);
+    expect(
+      utf8.decode(decoded.files[0].content as List<int>),
+      '# 同名笔记\n\n第一篇',
+    );
+  });
+
+  test('解锁密码使用加盐哈希保存并支持重新加载校验', () async {
+    SharedPreferences.setMockInitialValues({});
+    final service = await PasswordService.load();
+    expect(service.hasPassword, isFalse);
+
+    await service.setPassword('pass1234');
+    expect(service.hasPassword, isTrue);
+    expect(service.verify('pass1234'), isTrue);
+    expect(service.verify('wrong'), isFalse);
+
+    final preferences = await SharedPreferences.getInstance();
+    final stored = preferences.getString(PasswordService.storageKey);
+    expect(stored, isNotNull);
+    expect(stored, isNot(contains('pass1234')));
+
+    final reloaded = await PasswordService.load();
+    expect(reloaded.verify('pass1234'), isTrue);
+    expect(reloaded.verify('pass12345'), isFalse);
+  });
+
+  testWidgets('笔记默认只读，手动切换编辑完成后恢复只读', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final store = await NoteStore.load();
+    final passwordService = await PasswordService.load();
+    // 模拟旧版本中处于可编辑状态的笔记，打开时也应自动进入只读预览。
+    store.setReadOnly(store.database.notes.first.id, false);
+    await tester.pumpWidget(
+      SimpleNoteApp(store: store, passwordService: passwordService),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('简记'), findsOneWidget);
+    expect(find.text('欢迎使用简记'), findsOneWidget);
+    expect(find.text('灵感收集'), findsOneWidget);
+    expect(find.text('导入 Markdown'), findsOneWidget);
+
+    await tester.tap(find.text('欢迎使用简记'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('编辑'), findsOneWidget);
+    expect(find.textContaining('只读 · 所见即所得'), findsOneWidget);
+    expect(find.byTooltip('切换 Markdown 源码'), findsNothing);
+    expect(find.byTooltip('切换所见即所得'), findsNothing);
+    expect(find.byType(TextField), findsNothing);
+    expect(store.database.notes.first.isReadOnly, isTrue);
+
+    await tester.tap(find.byTooltip('编辑'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('完成编辑'), findsOneWidget);
+    expect(find.textContaining('源码编辑模式'), findsOneWidget);
+    expect(tester.widget<TextField>(find.byType(TextField).first).readOnly,
+        isFalse);
+    expect(store.database.notes.first.isReadOnly, isFalse);
+
+    await tester.enterText(find.byType(TextField).first, '已手动编辑的标题');
+    await tester.pumpAndSettle();
+    expect(store.database.notes.first.title, '已手动编辑的标题');
+
+    await tester.tap(find.byTooltip('完成编辑'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('编辑'), findsOneWidget);
+    expect(find.text('已手动编辑的标题', findRichText: true), findsOneWidget);
+    expect(find.byType(TextField), findsNothing);
+    expect(store.database.notes.first.isReadOnly, isTrue);
+
+    store.dispose();
+  });
+
+  testWidgets('选中文件夹后可导出该文件夹 Markdown', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final store = await NoteStore.load();
+    final passwordService = await PasswordService.load();
+    await tester.pumpWidget(
+      SimpleNoteApp(store: store, passwordService: passwordService),
+    );
+    await tester.pumpAndSettle();
+
+    final exportButton = find.byKey(const Key('export-folder-markdown'));
+    expect(exportButton, findsOneWidget);
+    expect(tester.widget<IconButton>(exportButton).onPressed, isNull);
+
+    await tester.tap(find.text('欢迎使用'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<IconButton>(exportButton).onPressed, isNotNull);
+
+    store.dispose();
+  });
+
+  testWidgets('上锁笔记隐藏摘要并需要密码才能打开', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final store = await NoteStore.load();
+    final passwordService = await PasswordService.load();
+    await tester.pumpWidget(
+      SimpleNoteApp(store: store, passwordService: passwordService),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('欢迎使用简记'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('上锁'), findsNothing);
+    expect(find.byTooltip('字体大小'), findsNothing);
+    expect(find.byTooltip('导出 Markdown'), findsNothing);
+    await tester.tap(find.byTooltip('更多操作'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('上锁'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('设置解锁密码'), findsWidgets);
+    await tester.enterText(find.byKey(const Key('new-password')), '123456');
+    await tester.enterText(
+      find.byKey(const Key('confirm-password')),
+      '123456',
+    );
+    await tester.tap(find.byKey(const Key('save-password')));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('已解锁查看'), findsOneWidget);
+    await tester.tap(find.byTooltip('更多操作'));
+    await tester.pumpAndSettle();
+    expect(find.text('取消上锁'), findsOneWidget);
+    await tester.tapAt(const Offset(5, 5));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('返回列表'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('已上锁 · 输入密码后查看'), findsOneWidget);
+    expect(find.textContaining('简记是一款完全离线'), findsNothing);
+
+    await tester.tap(find.text('欢迎使用简记'));
+    await tester.pumpAndSettle();
+    expect(find.text('输入解锁密码'), findsOneWidget);
+
+    await tester.enterText(find.byKey(const Key('unlock-password')), '0000');
+    await tester.tap(find.byKey(const Key('unlock-confirm')));
+    await tester.pumpAndSettle();
+    expect(find.text('密码错误，请重试'), findsOneWidget);
+    expect(find.textContaining('已解锁查看'), findsNothing);
+
+    await tester.enterText(find.byKey(const Key('unlock-password')), '123456');
+    await tester.tap(find.byKey(const Key('unlock-confirm')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('已解锁查看'), findsOneWidget);
+
+    store.dispose();
+  });
+
+  test('公众号文章解析提取标题、公众号、时间与正文', () {
+    final article = parseWechatArticle(
+      _sampleWechatHtml,
+      url: 'https://mp.weixin.qq.com/s/AbC123',
+    );
+
+    expect(article.title, '如何高效做笔记');
+    expect(article.account, '效率研究所');
+    expect(article.publishTime, '2024-05-01 08:30');
+    expect(article.markdown, contains('这是**第一段**内容。'));
+    expect(
+      article.markdown,
+      contains('![示意图](https://mmbiz.qpic.cn/example.jpg)'),
+    );
+    expect(article.markdown, contains('## 三个原则'));
+    expect(article.markdown, contains('- 先记录，再整理'));
+    expect(article.markdown, contains('- 定期回顾'));
+    expect(article.markdown, contains('> 好记性不如烂笔头。'));
+    expect(article.markdown, contains('[资料](https://example.com/ref)'));
+    expect(article.markdown, isNot(contains('被删除')));
+
+    final content = article.toNoteContent();
+    expect(content, contains('> 公众号：效率研究所'));
+    expect(content, contains('> 发布时间：2024-05-01 08:30'));
+    expect(content, contains('> 原文链接：https://mp.weixin.qq.com/s/AbC123'));
+  });
+
+  test('公众号嵌套样式章节、装饰图片与图片地址可正确转换', () {
+    final article = parseWechatArticle(
+      _sampleWechatStyledHtml,
+      url: 'https://mp.weixin.qq.com/s/Styled',
+    );
+
+    expect(article.markdown, contains('## 01 · 第一章'));
+    expect(article.markdown, contains('## 02 · 第二章'));
+    expect(article.markdown, isNot(contains('***-')));
+    expect(article.markdown, isNot(contains('## 这是加粗正文')));
+    expect(article.markdown, contains('这是加粗正文，不是标题。'));
+    expect(
+      article.markdown,
+      contains('![配图](https://mmbiz.qpic.cn/photo.png?wx_fmt=png)'),
+    );
+    expect(article.markdown, isNot(contains('#imgIndex')));
+    expect(
+      RegExp(r'^---$', multiLine: true).allMatches(article.markdown).length,
+      2,
+    );
+  });
+
+  test('公众号文章识别分享文案中的链接并给出错误提示', () {
+    final uri = extractWechatUrl(
+      '好文推荐\nhttps://mp.weixin.qq.com/s/AbC123?x=1\n复制链接',
+    );
+    expect(uri?.host, 'mp.weixin.qq.com');
+    expect(uri.toString(), 'https://mp.weixin.qq.com/s/AbC123?x=1');
+
+    final bare = extractWechatUrl('mp.weixin.qq.com/s/xyz');
+    expect(bare?.toString(), 'https://mp.weixin.qq.com/s/xyz');
+    expect(extractWechatUrl('https://example.com/a'), isNull);
+
+    expect(
+      () => parseWechatArticle(
+        '<html><body>该内容已被发布者删除</body></html>',
+        url: 'https://mp.weixin.qq.com/s/deleted',
+      ),
+      throwsA(
+        isA<WechatImportException>().having(
+          (error) => error.message,
+          'message',
+          contains('已被删除'),
+        ),
+      ),
+    );
+  });
+
+  testWidgets('公众号导入对话框校验链接格式', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final store = await NoteStore.load();
+    final passwordService = await PasswordService.load();
+    await tester.pumpWidget(
+      SimpleNoteApp(store: store, passwordService: passwordService),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('导入公众号文章'));
+    await tester.pumpAndSettle();
+    expect(find.text('文章链接'), findsOneWidget);
+
+    await tester.enterText(
+      find.byKey(const Key('wechat-link-input')),
+      'https://example.com/a',
+    );
+    await tester.tap(find.byKey(const Key('wechat-import-confirm')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('未识别到公众号文章链接'), findsOneWidget);
+
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    store.dispose();
+  });
+
+  test('谷歌翻译支持分块请求并解析译文', () async {
+    final requests = <Uri>[];
+    final progress = <String>[];
+    final client = MockClient((request) async {
+      requests.add(request.url);
+      final q = request.url.queryParameters['q'] ?? '';
+      return http.Response(
+        jsonEncode([
+          [
+            ['译:$q', q]
+          ],
+          null,
+          'en'
+        ]),
+        200,
+        headers: {'content-type': 'application/json; charset=utf-8'},
+      );
+    });
+
+    final result = await translateWithGoogle(
+      '第一段\n第二段\n第三段',
+      targetLanguage: 'zh-CN',
+      client: client,
+      maxCharsPerRequest: 3,
+      onProgress: (current, total) => progress.add('$current/$total'),
+    );
+
+    expect(requests.length, 3);
+    expect(progress, ['1/3', '2/3', '3/3']);
+    expect(requests.first.host, 'translate.googleapis.com');
+    expect(requests.first.queryParameters['client'], 'gtx');
+    expect(requests.first.queryParameters['sl'], 'auto');
+    expect(requests.first.queryParameters['tl'], 'zh-CN');
+    expect(result.detectedLanguage, 'en');
+    expect(result.text, '译:第一段\n译:第二段\n译:第三段');
+    expect(suggestTargetLanguage('你好，世界'), 'en');
+    expect(suggestTargetLanguage('Hello world'), 'zh-CN');
+    expect(translationLanguageLabel('en'), '英语');
+  });
+
+  test('谷歌翻译异常时返回可读错误', () async {
+    final client = MockClient((request) async => http.Response('error', 500));
+    await expectLater(
+      translateWithGoogle('hello', targetLanguage: 'zh-CN', client: client),
+      throwsA(
+        isA<TranslationException>().having(
+          (error) => error.message,
+          'message',
+          contains('HTTP 500'),
+        ),
+      ),
+    );
+  });
+
+  testWidgets('翻译对话框展示译文并支持另存为新笔记', (tester) async {
+    TranslationOutcome? outcome;
+    Future<TranslationResult> fakeTranslator(
+      String text, {
+      required String targetLanguage,
+    }) async {
+      return const TranslationResult(text: '你好世界', detectedLanguage: 'en');
+    }
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () async {
+                outcome = await showDialog<TranslationOutcome>(
+                  context: context,
+                  builder: (context) => TranslationDialog(
+                    sourceText: 'Hello world',
+                    canReplace: true,
+                    translator: simpleTask(fakeTranslator),
+                  ),
+                );
+              },
+              child: const Text('打开翻译'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('打开翻译'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('翻译笔记'), findsOneWidget);
+    expect(find.text('简体中文'), findsWidgets);
+
+    await tester.tap(find.byKey(const Key('translation-run')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('translation-result')), findsOneWidget);
+    expect(find.text('你好世界'), findsOneWidget);
+    expect(find.textContaining('英语'), findsOneWidget);
+    expect(find.byKey(const Key('translation-replace')), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('translation-save-new')));
+    await tester.pumpAndSettle();
+    expect(outcome?.text, '你好世界');
+    expect(outcome?.replaceOriginal, isFalse);
+  });
+
+  testWidgets('只读笔记的翻译结果只能另存为新笔记', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: TranslationDialog(
+            sourceText: 'Hello',
+            canReplace: false,
+            translator: simpleTask(
+              (String text, {required String targetLanguage}) async {
+                return const TranslationResult(
+                  text: '你好',
+                  detectedLanguage: 'en',
+                );
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.byKey(const Key('translation-run')));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('translation-replace')), findsNothing);
+    expect(find.byKey(const Key('translation-save-new')), findsOneWidget);
+    expect(find.textContaining('只读'), findsOneWidget);
+  });
+
+  testWidgets('翻译过程中可以取消并关闭对话框', (tester) async {
+    final completer = Completer<TranslationResult>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () => showDialog<void>(
+                context: context,
+                builder: (context) => TranslationDialog(
+                  sourceText: 'Hello world',
+                  canReplace: true,
+                  translator: simpleTask(
+                    (String text, {required String targetLanguage}) =>
+                        completer.future,
+                  ),
+                ),
+              ),
+              child: const Text('打开翻译'),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('打开翻译'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('translation-run')));
+    await tester.pump();
+    expect(find.byKey(const Key('translation-progress')), findsOneWidget);
+    expect(find.text('取消翻译'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('translation-cancel')));
+    await tester.pumpAndSettle();
+    expect(find.text('翻译笔记'), findsNothing);
+
+    if (!completer.isCompleted) {
+      completer.complete(
+          const TranslationResult(text: '你好', detectedLanguage: 'en'));
+    }
+  });
+
+  test('谷歌翻译支持暂停并从断点继续', () async {
+    final requests = <String>[];
+    final client = MockClient((request) async {
+      final q = request.url.queryParameters['q'] ?? '';
+      requests.add(q);
+      return http.Response(
+        jsonEncode([
+          [
+            ['译:$q', q]
+          ],
+          null,
+          'en'
+        ]),
+        200,
+        headers: {'content-type': 'application/json; charset=utf-8'},
+      );
+    });
+
+    var shouldStop = false;
+    TranslationPausedException? pausedError;
+    try {
+      await translateWithGoogle(
+        '第一段\n第二段\n第三段',
+        targetLanguage: 'zh-CN',
+        client: client,
+        maxCharsPerRequest: 3,
+        shouldStop: () => shouldStop,
+        onChunkDone: (completed, total, translatedSoFar, detected) {
+          if (completed == 2) shouldStop = true;
+        },
+      );
+      fail('应当抛出暂停异常');
+    } on TranslationPausedException catch (error) {
+      pausedError = error;
+    }
+
+    expect(pausedError, isNotNull);
+    expect(pausedError.completedChunks, 2);
+    expect(pausedError.totalChunks, 3);
+    expect(pausedError.translatedText, '译:第一段\n译:第二段');
+    expect(requests, ['第一段', '第二段']);
+
+    final resumed = await translateWithGoogle(
+      '第一段\n第二段\n第三段',
+      targetLanguage: 'zh-CN',
+      client: client,
+      maxCharsPerRequest: 3,
+      startChunk: pausedError.completedChunks,
+      initialText: pausedError.translatedText,
+      initialDetectedLanguage: pausedError.detectedLanguage,
+    );
+    expect(requests, ['第一段', '第二段', '第三段']);
+    expect(resumed.text, '译:第一段\n译:第二段\n译:第三段');
+    expect(resumed.completedChunks, 3);
+    expect(resumed.totalChunks, 3);
+  });
+
+  test('翻译断点在原文变化后自动失效', () async {
+    SharedPreferences.setMockInitialValues({});
+    final hash = translationSourceHash('第一段\n第二段');
+    await TranslationCheckpointStore.save(
+      TranslationCheckpoint(
+        noteId: 'note-check',
+        sourceHash: hash,
+        targetLanguage: 'en',
+        completedChunks: 1,
+        totalChunks: 3,
+        translatedText: 'Part one',
+        detectedLanguage: 'zh-CN',
+        updatedAt: 1,
+      ),
+    );
+    final restored = await TranslationCheckpointStore.load(
+      'note-check',
+      sourceHash: hash,
+      targetLanguage: 'en',
+    );
+    expect(restored?.translatedText, 'Part one');
+    expect(restored?.completedChunks, 1);
+
+    final expired = await TranslationCheckpointStore.load(
+      'note-check',
+      sourceHash: translationSourceHash('已修改的正文'),
+    );
+    expect(expired, isNull);
+    final prefs = await SharedPreferences.getInstance();
+    expect(
+      prefs.containsKey(TranslationCheckpointStore.keyFor('note-check')),
+      isFalse,
+    );
+  });
+
+  testWidgets('翻译暂停后显示已译内容，下次打开可从断点继续', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    const source = '第一段\n第二段\n第三段';
+
+    Future<TranslationResult> chunkTranslator(
+      String text, {
+      required String targetLanguage,
+      int startChunk = 0,
+      String initialText = '',
+      String initialDetectedLanguage = '',
+      void Function(
+        int completed,
+        int total,
+        String translatedSoFar,
+        String detectedLanguage,
+      )?
+          onChunkDone,
+      bool Function()? shouldStop,
+    }) async {
+      const pieces = ['译:第一段', '译:第二段', '译:第三段'];
+      const total = 3;
+      final buffer = StringBuffer(initialText);
+      var completed = startChunk;
+      for (var i = startChunk; i < total; i++) {
+        if (shouldStop?.call() == true) {
+          throw TranslationPausedException(
+            translatedText: buffer.toString(),
+            detectedLanguage: 'en',
+            completedChunks: completed,
+            totalChunks: total,
+          );
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 40));
+        if (shouldStop?.call() == true) {
+          throw TranslationPausedException(
+            translatedText: buffer.toString(),
+            detectedLanguage: 'en',
+            completedChunks: completed,
+            totalChunks: total,
+          );
+        }
+        if (i > 0) buffer.write('\n');
+        buffer.write(pieces[i]);
+        completed = i + 1;
+        onChunkDone?.call(completed, total, buffer.toString(), 'en');
+      }
+      return TranslationResult(
+        text: buffer.toString(),
+        detectedLanguage: 'en',
+        completedChunks: completed,
+        totalChunks: total,
+      );
+    }
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () => showDialog<TranslationOutcome>(
+                context: context,
+                builder: (context) => TranslationDialog(
+                  sourceText: source,
+                  canReplace: true,
+                  noteId: 'note-pause',
+                  translator: chunkTranslator,
+                ),
+              ),
+              child: const Text('打开翻译'),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('打开翻译'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('translation-run')));
+    await tester.pump(const Duration(milliseconds: 60));
+    expect(find.byKey(const Key('translation-result')), findsOneWidget);
+    expect(find.textContaining('译:第一段'), findsWidgets);
+
+    await tester.tap(find.byKey(const Key('translation-pause')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('translation-checkpoint')), findsOneWidget);
+    expect(find.text('继续翻译'), findsOneWidget);
+    expect(find.textContaining('译:第一段'), findsWidgets);
+    expect(find.textContaining('译:第二段'), findsNothing);
+    expect(
+      prefs.containsKey(TranslationCheckpointStore.keyFor('note-pause')),
+      isTrue,
+    );
+
+    await tester.tap(find.byKey(const Key('translation-cancel')));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('打开翻译'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('translation-checkpoint')), findsOneWidget);
+    expect(find.text('继续翻译'), findsOneWidget);
+    expect(find.textContaining('译:第一段'), findsWidgets);
+
+    await tester.tap(find.byKey(const Key('translation-run')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('译:第二段'), findsWidgets);
+    expect(find.textContaining('译:第三段'), findsWidgets);
+    expect(find.text('译文'), findsOneWidget);
+    expect(
+      prefs.containsKey(TranslationCheckpointStore.keyFor('note-pause')),
+      isFalse,
+    );
+  });
+
+  test('夜间模式偏好可以保存与恢复', () async {
+    SharedPreferences.setMockInitialValues({});
+    expect(await AppTheme.loadMode(), AppThemeMode.system);
+
+    await AppTheme.saveMode(AppThemeMode.dark);
+    expect(await AppTheme.loadMode(), AppThemeMode.dark);
+    expect(AppTheme.materialThemeMode(AppThemeMode.dark), ThemeMode.dark);
+
+    await AppTheme.saveMode(AppThemeMode.black);
+    expect(await AppTheme.loadMode(), AppThemeMode.black);
+    expect(AppTheme.materialThemeMode(AppThemeMode.black), ThemeMode.dark);
+    expect(
+      AppTheme.effectiveBrightness(AppThemeMode.black, Brightness.light),
+      Brightness.dark,
+    );
+
+    await AppTheme.saveMode(AppThemeMode.light);
+    expect(await AppTheme.loadMode(), AppThemeMode.light);
+
+    await AppTheme.saveMode(AppThemeMode.system);
+    expect(await AppTheme.loadMode(), AppThemeMode.system);
+    expect(
+      AppTheme.effectiveBrightness(AppThemeMode.system, Brightness.dark),
+      Brightness.dark,
+    );
+  });
+
+  testWidgets('应用支持切换深色模式并持久化偏好', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final store = await NoteStore.load();
+    final passwordService = await PasswordService.load();
+    await tester.pumpWidget(
+      SimpleNoteApp(store: store, passwordService: passwordService),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byTooltip('夜间模式'), findsOneWidget);
+    await tester.tap(find.byTooltip('夜间模式'));
+    await tester.pumpAndSettle();
+    expect(find.text('跟随系统'), findsOneWidget);
+    expect(find.text('深色模式'), findsOneWidget);
+    expect(find.text('黑暗模式'), findsOneWidget);
+
+    await tester.tap(find.text('深色模式'));
+    await tester.pumpAndSettle();
+    expect(
+      Theme.of(tester.element(find.byType(Scaffold))).brightness,
+      Brightness.dark,
+    );
+    expect(await AppTheme.loadMode(), AppThemeMode.dark);
+
+    await tester.tap(find.byTooltip('夜间模式'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('黑暗模式'));
+    await tester.pumpAndSettle();
+    expect(await AppTheme.loadMode(), AppThemeMode.black);
+    expect(
+      Theme.of(tester.element(find.byType(Scaffold))).brightness,
+      Brightness.dark,
+    );
+    expect(
+      AppPalette.of(tester.element(find.byType(Scaffold))).scaffold,
+      Colors.black,
+    );
+
+    await tester.tap(find.byTooltip('夜间模式'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('浅色模式'));
+    await tester.pumpAndSettle();
+    expect(
+      Theme.of(tester.element(find.byType(Scaffold))).brightness,
+      Brightness.light,
+    );
+    expect(await AppTheme.loadMode(), AppThemeMode.light);
+
+    store.dispose();
+  });
+
+  test('文档目录能按 Markdown 标题生成准确偏移并忽略代码块', () {
+    const text =
+        '# 第一章\n\n正文\n\n## 1.1 小节\n\n```md\n# 不是标题\n```\n\n### 1.1.1 细节\n';
+    final headings = extractDocumentHeadings(text);
+
+    expect(headings.length, 3);
+    expect(headings[0].title, '第一章');
+    expect(headings[0].level, 1);
+    expect(headings[0].offset, 0);
+    expect(text.substring(headings[1].offset), startsWith('## 1.1 小节'));
+    expect(text.substring(headings[2].offset), startsWith('### 1.1.1 细节'));
+    expect(extractDocumentHeadings('没有标题的正文'), isEmpty);
+  });
+
+  testWidgets('点击文档目录中的标题可跳转到对应正文位置', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final store = await NoteStore.load();
+    final passwordService = await PasswordService.load();
+    final filler = List.filled(45, '这里是用于测试滚动定位的正文段落。').join('\n\n');
+    final note = store.createNote();
+    store.updateNote(
+      note,
+      title: '目录测试',
+      content: '# 第一部分\n\n$filler\n\n## 第二部分\n\n$filler\n\n### 第三部分\n\n$filler',
+    );
+    await tester.pumpWidget(
+      SimpleNoteApp(store: store, passwordService: passwordService),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('目录测试'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('文档目录'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('文档目录'));
+    await tester.pumpAndSettle();
+    expect(find.text('文档目录（3）'), findsOneWidget);
+    expect(find.byTooltip('跳转到 第一部分'), findsOneWidget);
+    expect(find.byTooltip('跳转到 第二部分'), findsOneWidget);
+    expect(find.byTooltip('跳转到 第三部分'), findsOneWidget);
+
+    final scrollFinder = find.descendant(
+      of: find.byType(NoteEditor),
+      matching: find.byType(SingleChildScrollView),
+    );
+    final before =
+        tester.widget<SingleChildScrollView>(scrollFinder).controller!.offset;
+    await tester.tap(find.byTooltip('跳转到 第二部分'));
+    await tester.pumpAndSettle();
+    final after =
+        tester.widget<SingleChildScrollView>(scrollFinder).controller!.offset;
+
+    expect(after, greaterThan(before));
+
+    store.dispose();
+  });
+
+  test('Markdown 快捷键格式化支持包裹、切换与行级标记', () {
+    final controller = TextEditingController(text: '标题\n内容');
+
+    controller.selection = const TextSelection(baseOffset: 3, extentOffset: 5);
+    applyMarkdownFormat(controller, MarkdownFormat.bold);
+    expect(controller.text, '标题\n**内容**');
+
+    controller.selection = const TextSelection(baseOffset: 5, extentOffset: 7);
+    applyMarkdownFormat(controller, MarkdownFormat.bold);
+    expect(controller.text, '标题\n内容');
+
+    controller.selection = const TextSelection.collapsed(offset: 0);
+    applyMarkdownFormat(controller, MarkdownFormat.heading2);
+    expect(controller.text, '## 标题\n内容');
+
+    controller.selection = const TextSelection.collapsed(offset: 6);
+    applyMarkdownFormat(controller, MarkdownFormat.bulletList);
+    expect(controller.text, '## 标题\n- 内容');
+
+    controller.dispose();
+  });
+
+  testWidgets('所见即所得实时渲染 Markdown，并支持格式化快捷键', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final store = await NoteStore.load();
+    final passwordService = await PasswordService.load();
+    final note = store.createNote();
+    store.updateNote(
+      note,
+      title: '排版预览',
+      content: '# 大标题\n\n**加粗文字** 与 *斜体文字*\n\n- 列表项',
+    );
+    await tester.pumpWidget(
+      SimpleNoteApp(store: store, passwordService: passwordService),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('排版预览'));
+    await tester.pumpAndSettle();
+
+    expect(find.byTooltip('切换 Markdown 源码'), findsNothing);
+    expect(find.byType(TextField), findsNothing);
+    expect(find.text('大标题', findRichText: true), findsOneWidget);
+    expect(find.textContaining('加粗文字', findRichText: true), findsWidgets);
+
+    await tester.tap(find.byTooltip('编辑'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip(shortcutLabel('粗体 Ctrl+B')), findsOneWidget);
+
+    final contentField = find.byType(TextField).last;
+    final editor = tester.widget<TextField>(contentField);
+    FocusScope.of(tester.element(contentField)).requestFocus(editor.focusNode);
+    await tester.pumpAndSettle();
+    editor.controller!.selection = const TextSelection.collapsed(offset: 3);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.control);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyB);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.control);
+    await tester.pumpAndSettle();
+
+    expect(editor.controller!.text, contains('**'));
+    expect(find.byTooltip(shortcutLabel('粗体 Ctrl+B')), findsOneWidget);
+
+    store.dispose();
+  });
+
+  test('字号倍率保存在本机并按步进归一化', () async {
+    SharedPreferences.setMockInitialValues({});
+    expect(await FontScalePreference.load(), defaultFontScale);
+
+    await FontScalePreference.save(2.4);
+    expect(await FontScalePreference.load(), maxFontScale);
+
+    await FontScalePreference.save(1.26);
+    expect(await FontScalePreference.load(), 1.25);
+
+    await FontScalePreference.save(0.3);
+    expect(await FontScalePreference.load(), minFontScale);
+  });
+
+  testWidgets('可以调节正文字号并同时作用于预览与编辑', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final store = await NoteStore.load();
+    final passwordService = await PasswordService.load();
+    final note = store.createNote();
+    store.updateNote(note, title: '字号测试', content: '# 大标题\n\n正文内容');
+    await tester.pumpWidget(
+      SimpleNoteApp(store: store, passwordService: passwordService),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('字号测试'));
+    await tester.pumpAndSettle();
+
+    expect(find.byTooltip('字体大小'), findsNothing);
+    expect(tester.widget<Text>(find.text('字号测试')).style?.fontSize,
+        closeTo(28, 0.001));
+
+    await tester.tap(find.byTooltip('更多操作'));
+    await tester.pumpAndSettle();
+    expect(find.text('字体大小'), findsOneWidget);
+    await tester.tap(find.text('字体大小'));
+    await tester.pumpAndSettle();
+    expect(find.text('当前字号：100%'), findsOneWidget);
+
+    final presetChip = find.widgetWithText(ChoiceChip, '大 115%');
+    await tester.ensureVisible(presetChip);
+    await tester.pumpAndSettle();
+    await tester.tap(presetChip);
+    await tester.pumpAndSettle();
+    expect(find.text('当前字号：115%'), findsOneWidget);
+
+    await tester.tap(find.text('完成'));
+    await tester.pumpAndSettle();
+
+    expect(await FontScalePreference.load(), 1.15);
+    expect(tester.widget<Text>(find.text('字号测试')).style?.fontSize,
+        closeTo(28 * 1.15, 0.001));
+
+    await tester.tap(find.byTooltip('编辑'));
+    await tester.pumpAndSettle();
+    final contentField = find.byType(TextField).last;
+    expect(tester.widget<TextField>(contentField).style?.fontSize,
+        closeTo(16 * 1.15, 0.001));
+
+    store.dispose();
+  });
+
+  test('预览分段按标题切分，超长内容在代码块外拆分', () {
+    final paragraph = List.filled(30, '这是一个用于测试分段的段落。').join('\n\n');
+    final text = '# 第一章\n\n$paragraph\n\n## 第二章\n\n短内容\n';
+    final headings = extractDocumentHeadings(text);
+    final sections = splitPreviewSections(text, headings, softLimit: 120);
+
+    expect(sections.length, greaterThan(2));
+    expect(sections.first.headingIndex, 0);
+    expect(sections.map((section) => section.text).join(), text);
+    expect(sections.where((section) => section.headingIndex == 1).length, 1);
+
+    final codeText = '```\n${List.filled(20, '代码行\n\n').join()}```\n';
+    final codeSections = splitPreviewSections(
+      codeText,
+      const <DocumentHeading>[],
+      softLimit: 50,
+    );
+    expect(codeSections.length, 1);
+    expect(codeSections.single.text, codeText);
+  });
+
+  testWidgets('长文档预览分段渲染并可从目录跳转到未加载标题', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final store = await NoteStore.load();
+    final passwordService = await PasswordService.load();
+    final buffer = StringBuffer();
+    for (var i = 1; i <= 6; i++) {
+      buffer.write('# 第$i章\n\n这是第$i章的一小段正文，用于验证分段渲染。\n\n');
+    }
+    final note = store.createNote();
+    store.updateNote(note, title: '长文档', content: buffer.toString());
+    await tester.pumpWidget(
+      SimpleNoteApp(store: store, passwordService: passwordService),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('长文档'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('第1章', findRichText: true), findsOneWidget);
+    expect(find.text('第6章', findRichText: true), findsNothing);
+    expect(find.textContaining('继续加载剩余内容（已显示 5 / 6 段）'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('文档目录'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('跳转到 第6章'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('第6章', findRichText: true), findsOneWidget);
+    expect(find.textContaining('继续加载剩余内容'), findsNothing);
+
+    store.dispose();
+  });
+
+  testWidgets('手机窄屏打开笔记时只有一个更多菜单', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    tester.binding.window.physicalSizeTestValue = const Size(420, 900);
+    tester.binding.window.devicePixelRatioTestValue = 1.0;
+    addTearDown(tester.binding.window.clearPhysicalSizeTestValue);
+    addTearDown(tester.binding.window.clearDevicePixelRatioTestValue);
+
+    final store = await NoteStore.load();
+    final passwordService = await PasswordService.load();
+    final note = store.createNote();
+    store.updateNote(note, title: '窄屏测试', content: '# 正文标题\n\n内容');
+
+    await tester.pumpWidget(
+      SimpleNoteApp(store: store, passwordService: passwordService),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('更多操作'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('更多操作'));
+    await tester.pumpAndSettle();
+    expect(find.text('导入 Markdown'), findsOneWidget);
+    await tester.tapAt(const Offset(5, 5));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('窄屏测试'));
+    await tester.pumpAndSettle();
+
+    expect(find.byTooltip('更多操作'), findsOneWidget);
+    expect(find.byIcon(Icons.more_vert), findsOneWidget);
+    expect(find.byKey(const Key('theme-mode-toggle')), findsNothing);
+
+    await tester.tap(find.byTooltip('更多操作'));
+    await tester.pumpAndSettle();
+    expect(find.text('上锁'), findsOneWidget);
+    expect(find.text('字体大小'), findsOneWidget);
+    expect(find.text('导出 Markdown'), findsOneWidget);
+    expect(find.text('翻译'), findsOneWidget);
+    expect(find.text('删除笔记'), findsOneWidget);
+    expect(find.text('导入 Markdown'), findsNothing);
+    expect(find.text('导入公众号文章'), findsNothing);
+    expect(find.text('导入备份'), findsNothing);
+    expect(find.text('导出备份'), findsNothing);
+    expect(find.text('导出当前文件夹 Markdown'), findsNothing);
+    expect(find.text('夜间模式'), findsOneWidget);
+    expect(find.text('解锁密码'), findsOneWidget);
+
+    store.dispose();
+  });
+
+  test('插入图片在光标处生成 Markdown，引用解析只识别本地图片', () {
+    final controller = TextEditingController(text: '第一段\n第二段');
+    controller.selection = const TextSelection.collapsed(offset: 4);
+    final snippet = insertNoteImages(
+      controller,
+      ['images/a.png', 'images/b.jpg'],
+    );
+    expect(snippet, '![图片](images/a.png)\n![图片](images/b.jpg)');
+    expect(
+      controller.text,
+      '第一段\n![图片](images/a.png)\n![图片](images/b.jpg)\n第二段',
+    );
+    expect(controller.selection.baseOffset,
+        '第一段\n![图片](images/a.png)\n![图片](images/b.jpg)\n'.length);
+
+    final markdown = [
+      '![网络](https://example.com/a.png)',
+      '![本地](images/a.png)',
+      '![重复](images/a.png)',
+      '![绝对](/tmp/b.png)',
+      '![文件](file:///tmp/c.png)',
+      '![数据](data:image/png;base64,AAAA)',
+      '![中文](images/%E5%9B%BE%E7%89%87.png)',
+    ].join('\n');
+    expect(
+      NoteImageStore.referencedImages(markdown),
+      ['images/a.png', 'images/图片.png'],
+    );
+    expect(
+      NoteImageStore.resolveImagePath('images/a.png', directory: '/tmp/img'),
+      '/tmp/img/a.png',
+    );
+    expect(
+      NoteImageStore.resolveImagePath('images/%E5%9B%BE.png',
+          directory: '/tmp/img'),
+      '/tmp/img/图.png',
+    );
+    expect(
+      NoteImageStore.resolveImagePath('https://example.com/a.png'),
+      isNull,
+    );
+    controller.dispose();
+  });
+
+  test('图片保存到图片目录、可恢复并清理未引用的生成图片', () async {
+    final directory = Directory.systemTemp.createTempSync('simple_note_img_');
+    addTearDown(() {
+      NoteImageStore.configureForTesting(null);
+      if (directory.existsSync()) directory.deleteSync(recursive: true);
+    });
+    NoteImageStore.configureForTesting(directory.path);
+
+    final ref = await NoteImageStore.saveImageBytes(
+      [1, 2, 3, 4],
+      originalName: '照片 1.PNG',
+    );
+    expect(ref, startsWith('images/img_'));
+    expect(ref, endsWith('.png'));
+    final name = NoteImageStore.referencedImageNames('![x]($ref)').single;
+    final path = NoteImageStore.resolveImagePath(ref);
+    expect(path, isNotNull);
+    expect(File(path!).readAsBytesSync(), [1, 2, 3, 4]);
+
+    expect(
+      await NoteImageStore.restoreImages({
+        'restored_1.png': [9, 8],
+      }),
+      1,
+    );
+    final restored = File('${directory.path}/restored_1.png');
+    expect(restored.existsSync(), isTrue);
+
+    final removed = await NoteImageStore.pruneUnusedImages(['正文没有引用图片']);
+    expect(removed, 1);
+    expect(File(path).existsSync(), isFalse);
+    expect(restored.existsSync(), isTrue);
+    expect(name, isNotEmpty);
+  });
+
+  test('导出文件夹与单篇笔记时可连同本地图片打包 ZIP', () {
+    final directory =
+        Directory.systemTemp.createTempSync('simple_note_export_');
+    addTearDown(() {
+      if (directory.existsSync()) directory.deleteSync(recursive: true);
+    });
+    File('${directory.path}/img_1.png').writeAsBytesSync([1, 2, 3]);
+    final note = Note(
+      title: '带图笔记',
+      content: '文字\n\n![图片](images/img_1.png)\n\n'
+          '![外链](https://example.com/x.png)',
+    );
+
+    final folderZip = archive.ZipDecoder().decodeBytes(
+      buildFolderMarkdownZip([note], imageDirectory: directory.path),
+    );
+    expect(
+      folderZip.files.map((file) => file.name).toSet(),
+      {'带图笔记.md', 'images/img_1.png'},
+    );
+
+    final noteZip = archive.ZipDecoder().decodeBytes(
+      buildNoteMarkdownZip(note, imageDirectory: directory.path),
+    );
+    expect(
+      noteZip.files.map((file) => file.name).toSet(),
+      {'带图笔记.md', 'images/img_1.png'},
+    );
+  });
+
+  test('备份 ZIP 包含引用图片，并兼容旧版 JSON 导入', () {
+    final directory =
+        Directory.systemTemp.createTempSync('simple_note_backup_');
+    addTearDown(() {
+      if (directory.existsSync()) directory.deleteSync(recursive: true);
+    });
+    File('${directory.path}/img_1.png').writeAsBytesSync([7, 8, 9]);
+
+    final bytes = buildBackupZip(
+      '{"version":1}',
+      markdownContents: const ['![x](images/img_1.png)'],
+      imageDirectory: directory.path,
+    );
+    expect(isZipBytes(bytes), isTrue);
+    final source = decodeBackupSource(bytes);
+    expect(source.json, '{"version":1}');
+    expect(source.images['img_1.png'], [7, 8, 9]);
+
+    final legacy = decodeBackupSource(utf8.encode('{"version":1}'));
+    expect(legacy.json, '{"version":1}');
+    expect(legacy.hasImages, isFalse);
+  });
+
+  testWidgets('编辑模式提供插入图片按钮，只读预览可渲染本地图片', (tester) async {
+    final directory =
+        Directory.systemTemp.createTempSync('simple_note_widget_img_');
+    addTearDown(() {
+      NoteImageStore.configureForTesting(null);
+      if (directory.existsSync()) directory.deleteSync(recursive: true);
+    });
+    NoteImageStore.configureForTesting(directory.path);
+    File('${directory.path}/img_test.png').writeAsBytesSync(
+      base64Decode(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ'
+        'AAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
+      ),
+    );
+
+    SharedPreferences.setMockInitialValues({});
+    final store = await NoteStore.load();
+    final passwordService = await PasswordService.load();
+    final note = store.createNote();
+    store.updateNote(
+      note,
+      title: '图片笔记',
+      content: '正文\n\n![图片](images/img_test.png)\n\n![缺失](images/none.png)',
+    );
+    await tester.pumpWidget(
+      SimpleNoteApp(store: store, passwordService: passwordService),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('图片笔记'));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(Image), findsOneWidget);
+    expect(find.textContaining('图片不存在：缺失'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('编辑'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('insert-image-button')), findsOneWidget);
+    expect(find.byTooltip('插入图片'), findsOneWidget);
+
+    store.dispose();
+  });
+}
+
+const _sampleWechatHtml = '''
+<!DOCTYPE html>
+<html>
+<head>
+<meta property="og:title" content="如何高效做笔记">
+</head>
+<body>
+<h1 class="rich_media_title" id="activity-name"> 如何高效做笔记 </h1>
+<a id="js_name">效率研究所</a>
+<em id="publish_time">2024-05-01 08:30</em>
+<div class="rich_media_content" id="js_content" style="visibility: hidden;">
+  <section>
+    <p><span>这是</span><strong>第一段</strong><span>内容。</span></p>
+    <p><img data-src="https://mmbiz.qpic.cn/example.jpg" alt="示意图"/></p>
+    <h2>三个原则</h2>
+    <ul>
+      <li>先记录，再整理</li>
+      <li>定期回顾</li>
+    </ul>
+    <blockquote>好记性不如烂笔头。</blockquote>
+    <p>参考 <a href="https://example.com/ref">资料</a></p>
+  </section>
+</div>
+<script>var nickname = "效率研究所"; var ct = "1714523400";</script>
+</body>
+</html>
+''';
+
+const _sampleWechatStyledHtml = '''
+<html>
+<body>
+<h1 id="activity-name">排版测试</h1>
+<a id="js_name">测试公众号</a>
+<div id="js_content">
+  <p>
+    <span><em><strong><span>-</span></strong></em></span>
+    <span><em><strong><span>01</span></strong></em></span>
+    <span><em><strong><span>-</span></strong></em></span>
+  </p>
+  <p><span><span style="font-size: 20px; font-weight: bold;">第一章</span></span></p>
+  <section><img data-src="https://mmbiz.qpic.cn/line.png#imgIndex=0" data-ratio="0.006"/></section>
+  <section><img data-src="https://mmbiz.qpic.cn/line.png#imgIndex=1" data-ratio="0.006"/></section>
+  <p><span style="font-size: 16px; font-weight: bold;">这是加粗正文，不是标题。</span></p>
+  <p><img data-src="https://mmbiz.qpic.cn/photo.png?wx_fmt=png#imgIndex=2" alt="配图"/></p>
+  <p><span><em><strong><span>-</span></strong></em><em><strong><span>02</span></strong></em><em><strong><span>-</span></strong></em></span></p>
+  <p><span><span style="font-size: 20px; font-weight: bold;">第二章</span></span></p>
+  <section>------- The end -------</section>
+</div>
+</body>
+</html>
+''';
