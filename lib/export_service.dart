@@ -9,7 +9,9 @@ import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 
 import 'models.dart';
+import 'note_format.dart';
 import 'note_images.dart';
+import 'rich_html.dart';
 
 class ExportResult {
   const ExportResult(this.message);
@@ -34,7 +36,12 @@ String safeFileName(String value) {
   return cleaned.isEmpty ? '未命名笔记' : cleaned;
 }
 
-String noteToMarkdown(Note note) => '# ${note.title}\n\n${note.content}';
+String noteToMarkdown(Note note) {
+  final body = note.format == NoteFormat.rich && isRichHtml(note.content)
+      ? richHtmlToMarkdown(note.content)
+      : note.content;
+  return '# ${note.title}\n\n$body';
+}
 
 String folderMarkdownFileName(String folderName) {
   final now = DateTime.now();

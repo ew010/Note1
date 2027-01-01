@@ -12,6 +12,7 @@ import 'markdown_import.dart';
 import 'models.dart';
 import 'note_format.dart';
 import 'note_images.dart';
+import 'rich_html.dart';
 
 /// 列表与文件夹统计使用的轻量笔记元信息，不包含正文全文。
 ///
@@ -76,6 +77,7 @@ class NoteStore extends ChangeNotifier {
     db.execute('PRAGMA journal_mode = WAL');
     _createSchema(db);
     _ensureFormatColumn(db);
+    _ensurePlainTextColumn(db);
     final store = NoteStore._(await SharedPreferences.getInstance(), db);
     store._migrateLegacy();
     store._reloadFolders();
@@ -106,6 +108,7 @@ class NoteStore extends ChangeNotifier {
         is_read_only INTEGER NOT NULL DEFAULT 1,
         is_locked INTEGER NOT NULL DEFAULT 0,
         format TEXT NOT NULL DEFAULT 'markdown',
+        plain_text TEXT NOT NULL DEFAULT '',
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
       )
@@ -128,6 +131,46 @@ class NoteStore extends ChangeNotifier {
           "ALTER TABLE notes ADD COLUMN format TEXT NOT NULL DEFAULT 'markdown'");
     }
   }
+
+  /// 为升级前创建的数据库补齐纯文本索引列，并回填已有正文。
+  ///
+  /// 富文本正文以 Quill Delta JSON 存储，搜索与列表预览统一读取 plain_text，
+  /// 避免把 JSON 属性名当成正文命中。
+  static void _ensurePlainTextColumn(Database db) {
+    final columns = db.select('PRAGMA table_info(notes)');
+    final hasPlainText = columns.any(
+      (row) => row['name']?.toString() == 'plain_text',
+    );
+    if (!hasPlainText) {
+      db.execute("ALTER TABLE notes ADD COLUMN plain_text TEXT NOT NULL DEFAULT ''");
+    }
+    final pending = db.select(
+      "SELECT id, content, format FROM notes WHERE plain_text = '' AND content != ''",
+    );
+    if (pending.isEmpty) return;
+    db.execute('BEGIN');
+    try {
+      for (final row in pending) {
+        final content = row['content']?.toString() ?? '';
+        final format = NoteFormatX.fromStorage(row['format']?.toString());
+        final plain = format == NoteFormat.rich && isRichHtml(content)
+            ? richHtmlToPlainText(content)
+            : content;
+        db.execute('UPDATE notes SET plain_text = ? WHERE id = ?', [
+          plain,
+          row['id'],
+        ]);
+      }
+      db.execute('COMMIT');
+    } catch (_) {
+      db.execute('ROLLBACK');
+    }
+  }
+
+  static String _plainTextOf(Note note) =>
+      note.format == NoteFormat.rich && isRichHtml(note.content)
+          ? richHtmlToPlainText(note.content)
+          : note.content;
 
   /// 将旧版 SharedPreferences JSON 一次性迁移到 SQLite。
   ///
@@ -196,8 +239,8 @@ class NoteStore extends ChangeNotifier {
     _db.execute(
       '''
       INSERT OR REPLACE INTO notes(
-        id, title, content, folder_id, is_read_only, is_locked, format, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        id, title, content, folder_id, is_read_only, is_locked, format, plain_text, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ''',
       [
         note.id,
@@ -207,6 +250,7 @@ class NoteStore extends ChangeNotifier {
         note.isReadOnly ? 1 : 0,
         note.isLocked ? 1 : 0,
         note.format.storageValue,
+        _plainTextOf(note),
         note.createdAt,
         note.updatedAt,
       ],
@@ -251,7 +295,7 @@ class NoteStore extends ChangeNotifier {
   void _reloadMetas() {
     final rows = _db.select('''
       SELECT id, title, folder_id, is_read_only, is_locked, format, created_at, updated_at,
-             substr(ltrim(content), 1, $previewChars) AS preview
+             substr(ltrim(plain_text), 1, $previewChars) AS preview
       FROM notes
       ORDER BY updated_at DESC
     ''');
@@ -261,7 +305,7 @@ class NoteStore extends ChangeNotifier {
   void _refreshMeta(String id) {
     final rows = _db.select('''
       SELECT id, title, folder_id, is_read_only, is_locked, format, created_at, updated_at,
-             substr(ltrim(content), 1, $previewChars) AS preview
+             substr(ltrim(plain_text), 1, $previewChars) AS preview
       FROM notes WHERE id = ?
     ''', [id]);
     if (rows.isEmpty) {
@@ -326,7 +370,7 @@ class NoteStore extends ChangeNotifier {
     final rows = _db.select('''
       SELECT id FROM notes
       WHERE title LIKE ? ESCAPE '\\'
-         OR (is_locked = 0 AND content LIKE ? ESCAPE '\\')
+         OR (is_locked = 0 AND plain_text LIKE ? ESCAPE '\\')
     ''', [pattern, pattern]);
     return rows.map((row) => row['id'].toString()).toSet();
   }
@@ -364,7 +408,12 @@ class NoteStore extends ChangeNotifier {
   }
 
   Note createNote({String? folderId, NoteFormat format = NoteFormat.markdown}) {
-    final note = Note(title: '未命名笔记', folderId: folderId, format: format);
+    final note = Note(
+      title: '未命名笔记',
+      content: format == NoteFormat.rich ? '' : '',
+      folderId: folderId,
+      format: format,
+    );
     _insertNote(note);
     _refreshMeta(note.id);
     _metas.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
@@ -375,14 +424,19 @@ class NoteStore extends ChangeNotifier {
   void updateNote(Note note, {String? title, String? content}) {
     if (_closed) return;
     final updatedAt = DateTime.now().millisecondsSinceEpoch;
+    final nextContent = content ?? note.content;
+    final plain = note.format == NoteFormat.rich && isRichHtml(nextContent)
+        ? richHtmlToPlainText(nextContent)
+        : nextContent;
     _db.execute(
       '''
-      UPDATE notes SET title = ?, content = ?, updated_at = ?
+      UPDATE notes SET title = ?, content = ?, plain_text = ?, updated_at = ?
       WHERE id = ?
       ''',
       [
         title ?? note.title,
-        content ?? note.content,
+        nextContent,
+        plain,
         updatedAt,
         note.id,
       ],
@@ -414,9 +468,15 @@ class NoteStore extends ChangeNotifier {
 
   void setFormat(String noteId, NoteFormat format) {
     if (_closed) return;
+    final current = noteById(noteId);
+    final plain = current == null
+        ? ''
+        : (current.format == NoteFormat.rich && isRichHtml(current.content)
+            ? richHtmlToPlainText(current.content)
+            : current.content);
     _db.execute(
-      'UPDATE notes SET format = ? WHERE id = ?',
-      [format.storageValue, noteId],
+      'UPDATE notes SET format = ?, plain_text = ? WHERE id = ?',
+      [format.storageValue, plain, noteId],
     );
     _refreshMeta(noteId);
     _changed();

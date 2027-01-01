@@ -15,6 +15,7 @@ import 'markdown_preview.dart';
 import 'models.dart';
 import 'note_format.dart';
 import 'note_images.dart';
+import 'rich_html.dart';
 import 'rich_text_editor.dart';
 import 'security.dart';
 import 'storage.dart';
@@ -296,7 +297,7 @@ class _HomePageState extends State<HomePage> {
               child: ListTile(
                 leading: const Icon(Icons.article_outlined),
                 title: const Text('富文本格式'),
-                subtitle: const Text('块级所见即所得编辑，支持插入图片'),
+                subtitle: const Text('所见即所得编辑，支持字体颜色、插入与粘贴图片'),
                 onTap: () => Navigator.pop(dialogContext, NoteFormat.rich),
               ),
             ),
@@ -1619,8 +1620,8 @@ class _NoteEditorState extends State<NoteEditor> {
     contentFocusNode = FocusNode();
     _scrollController = ScrollController();
     _previewScrollController = ScrollController();
-    _headings = extractDocumentHeadings(contentController.text);
-    _charCount = contentController.text.characters.length;
+    _headings = _extractHeadings(contentController.text);
+    _charCount = _plainContent(contentController.text).characters.length;
     _syncPreviewHeadingKeys();
     contentController.addListener(_onContentChanged);
   }
@@ -1679,7 +1680,7 @@ class _NoteEditorState extends State<NoteEditor> {
   void _refreshDerived() {
     _contentDebounce?.cancel();
     final text = contentController.text;
-    final next = extractDocumentHeadings(text);
+    final next = _extractHeadings(text);
     final structureChanged = next.length != _headings.length ||
         next.asMap().entries.any((entry) {
           final old = _headings[entry.key];
@@ -1693,7 +1694,7 @@ class _NoteEditorState extends State<NoteEditor> {
       }
       _syncPreviewHeadingKeys();
     }
-    final nextCharCount = text.characters.length;
+    final nextCharCount = _plainContent(text).characters.length;
     final countChanged = nextCharCount != _charCount;
     _charCount = nextCharCount;
     if (mounted && (structureChanged || countChanged)) {
@@ -1716,12 +1717,18 @@ class _NoteEditorState extends State<NoteEditor> {
   NoteFormat get _noteFormat =>
       (widget.store.noteById(widget.note.id) ?? widget.note).format;
 
+  List<DocumentHeading> _extractHeadings(String text) =>
+      _noteFormat == NoteFormat.rich && isRichHtml(text)
+          ? richHtmlHeadings(text)
+          : extractDocumentHeadings(text);
+
+  String _plainContent(String text) =>
+      _noteFormat == NoteFormat.rich && isRichHtml(text)
+          ? richHtmlToPlainText(text)
+          : text;
+
   void _applyFormat(MarkdownFormat format) {
-    if (!_isEditing) return;
-    if (_noteFormat == NoteFormat.rich) {
-      _richEditorKey.currentState?.applyFormat(format);
-      return;
-    }
+    if (!_isEditing || _noteFormat == NoteFormat.rich) return;
     applyMarkdownFormat(contentController, format);
   }
 
@@ -1892,18 +1899,18 @@ class _NoteEditorState extends State<NoteEditor> {
     }
     if (!mounted) return;
 
-    // 只读模式：交给分段预览，必要时先加载该标题所在分段再滚动。
+    // 富文本格式（只读或编辑）：按标题序号定位到对应行。
+    if (_noteFormat == NoteFormat.rich) {
+      _richEditorKey.currentState?.scrollToHeading(index);
+      return;
+    }
+
+    // Markdown 只读模式：交给分段预览，必要时先加载该标题所在分段再滚动。
     if (!_isEditing) {
       final previewState = _previewKey.currentState;
       if (previewState != null) {
         await previewState.ensureHeadingVisible(index);
       }
-      return;
-    }
-
-    // 富文本编辑模式：按块定位到对应标题。
-    if (_noteFormat == NoteFormat.rich) {
-      _richEditorKey.currentState?.scrollToHeading(index);
       return;
     }
 
@@ -2100,9 +2107,21 @@ class _NoteEditorState extends State<NoteEditor> {
     widget.store.setReadOnly(note.id, !next);
   }
 
+  /// 把译文包装为富文本 HTML，避免覆盖原文后丢失富文本格式标记。
+  static String _wrapTranslationAsRich(String text) {
+    final escaped = text
+        .replaceAll('&', '&amp;')
+        .replaceAll('<', '&lt;')
+        .replaceAll('>', '&gt;');
+    return escaped
+        .split('\n')
+        .map((line) => '<p>${line.trim().isEmpty ? '' : line}</p>')
+        .join();
+  }
+
   Future<void> _translate() async {
     final note = widget.store.noteById(widget.note.id) ?? widget.note;
-    final source = contentController.text;
+    final source = _plainContent(contentController.text);
     if (source.trim().isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('当前笔记没有可翻译的正文')),
@@ -2119,13 +2138,17 @@ class _NoteEditorState extends State<NoteEditor> {
       ),
     );
     if (outcome == null || !mounted) return;
+    final translated = _noteFormat == NoteFormat.rich
+        ? _wrapTranslationAsRich(outcome.text)
+        : outcome.text;
 
     if (outcome.replaceOriginal) {
-      contentController.text = outcome.text;
+      final nextContent = translated;
+      contentController.text = nextContent;
       widget.store.updateNote(
         note,
         title: titleController.text,
-        content: outcome.text,
+        content: nextContent,
       );
       if (!mounted) return;
       setState(() {});
@@ -2136,11 +2159,14 @@ class _NoteEditorState extends State<NoteEditor> {
     }
 
     final baseTitle = titleController.text.trim();
-    final created = widget.store.createNote(folderId: note.folderId);
+    final created = widget.store.createNote(
+      folderId: note.folderId,
+      format: _noteFormat,
+    );
     widget.store.updateNote(
       created,
       title: '${baseTitle.isEmpty ? '未命名笔记' : baseTitle}（译文）',
-      content: outcome.text,
+      content: translated,
     );
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
@@ -2282,8 +2308,9 @@ class _NoteEditorState extends State<NoteEditor> {
   Widget _buildRichEditorPane(
     AppPalette palette,
     String folderName,
-    int updatedAt,
-  ) {
+    int updatedAt, {
+    required bool readOnly,
+  }) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -2295,18 +2322,14 @@ class _NoteEditorState extends State<NoteEditor> {
           child: RichTextEditor(
             key: _richEditorKey,
             value: contentController.text,
-            onChanged: _onRichTextChanged,
+            onChanged: readOnly ? (_) {} : _onRichTextChanged,
+            readOnly: readOnly,
             scale: widget.fontScale,
             palette: palette,
             imageDirectory: NoteImageStore.baseDirectory,
-            trailingToolbar: IconButton(
-              key: const Key('insert-image-button'),
-              tooltip: '插入图片',
-              onPressed: _insertImage,
-              icon: Icon(Icons.image_outlined,
-                  size: 19, color: palette.textSecondary),
-              visualDensity: VisualDensity.compact,
-            ),
+            onInsertImage: _insertImage,
+            onImageError: (message) =>
+                _showEditorMessage(message, isError: true),
           ),
         ),
       ],
@@ -2319,7 +2342,12 @@ class _NoteEditorState extends State<NoteEditor> {
     int updatedAt,
   ) {
     if (_noteFormat == NoteFormat.rich) {
-      return _buildRichEditorPane(palette, folderName, updatedAt);
+      return _buildRichEditorPane(
+        palette,
+        folderName,
+        updatedAt,
+        readOnly: false,
+      );
     }
     return _wrapWithShortcuts(
       Column(
@@ -2437,7 +2465,15 @@ class _NoteEditorState extends State<NoteEditor> {
     String folderName,
     int updatedAt,
   ) {
-    // 只读模式即所见即所得；编辑模式即 Markdown 源码。
+    // 富文本格式使用 HTML 富文本编辑器渲染真实行内样式；Markdown 格式只读即所见即所得。
+    if (_noteFormat == NoteFormat.rich) {
+      return _buildRichEditorPane(
+        palette,
+        folderName,
+        updatedAt,
+        readOnly: !_isEditing,
+      );
+    }
     if (!_isEditing) {
       return _buildPreviewPane(
         palette,
@@ -2633,7 +2669,7 @@ class _NoteEditorState extends State<NoteEditor> {
                 child: Text(
                   _isEditing
                       ? (_noteFormat == NoteFormat.rich
-                          ? '富文本格式（新建时选定）：可直接插入图片，点击“完成编辑”返回只读预览'
+                          ? '富文本格式（新建时选定）：支持字体颜色、字号、插入与粘贴图片，点击“完成编辑”返回只读预览'
                           : 'Markdown 源码编辑模式（新建时选定）：不支持插入图片，点击“完成编辑”返回预览')
                       : '只读 · ${_noteFormat.label}格式（新建时选定）：点击“编辑”进入${_noteFormat == NoteFormat.rich ? '富文本' : 'Markdown 源码'}模式',
                   style: TextStyle(

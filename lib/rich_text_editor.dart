@@ -1,340 +1,234 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:pasteboard/pasteboard.dart';
 
-import 'markdown_format.dart';
 import 'markdown_preview.dart';
+import 'note_images.dart';
+import 'rich_html.dart';
 import 'theme.dart';
 
-/// 富文本编辑器的块类型。
-enum RichBlockKind {
-  paragraph,
-  heading1,
-  heading2,
-  heading3,
-  bullet,
-  numbered,
-  quote,
-  divider,
-  code,
-  image,
-}
+/// 正文中的一段样式区间（UTF-16 字符偏移）。
+class RichStyleRange {
+  const RichStyleRange(this.start, this.end, this.style);
 
-/// 富文本块：记录显示文本与在全文 Markdown 中的精确区间，
-/// 未修改的块在序列化时保持原文不变，避免往返编辑破坏排版。
-class RichBlock {
-  const RichBlock({
-    required this.kind,
-    required this.text,
-    required this.start,
-    required this.end,
-    this.alt = '图片',
-    this.ordinal = 1,
-  });
-
-  final RichBlockKind kind;
-  final String text;
   final int start;
   final int end;
-  final String alt;
-  final int ordinal;
+  final RichSpanStyle style;
+}
 
-  RichBlock copyWith({
-    RichBlockKind? kind,
-    String? text,
-    int? start,
-    int? end,
-    String? alt,
-    int? ordinal,
+/// 支持自定义行内样式（字体颜色、字号、粗体等）的文本控制器。
+///
+/// Flutter 的 EditableText 会调用 [buildTextSpan] 绘制文本，
+/// 因此选中文字设置颜色后可直接看到真实的彩色文字，而不是 Markdown 符号。
+class RichTextEditingController extends TextEditingController {
+  List<RichStyleRange> _ranges = <RichStyleRange>[];
+
+  List<RichStyleRange> get ranges => List.unmodifiable(_ranges);
+
+  void setRanges(List<RichStyleRange> ranges) {
+    _ranges = ranges;
+    notifyListeners();
+  }
+
+  /// 对 [start, end) 区间应用样式。
+  ///
+  /// 约定：`color: ''` 表示清除该区间颜色，`fontSize: 0` 表示恢复默认字号。
+  void applyStyle(int start, int end, RichSpanStyle delta) {
+    if (end <= start || text.isEmpty) return;
+    final from = start.clamp(0, text.length);
+    final toEnd = end.clamp(0, text.length);
+    if (toEnd <= from) return;
+    final clearColor = delta.color == '';
+    final clearFontSize = delta.fontSize == 0;
+    final effective = clearColor || clearFontSize
+        ? RichSpanStyle(
+            color: clearColor ? null : delta.color,
+            fontSize: clearFontSize ? null : delta.fontSize,
+            bold: delta.bold,
+            italic: delta.italic,
+            underline: delta.underline,
+            strike: delta.strike,
+            code: delta.code,
+            link: delta.link,
+          )
+        : delta;
+    RichSpanStyle overlapStyle(RichSpanStyle original) {
+      final merged = original.merge(effective);
+      if (!clearColor && !clearFontSize) return merged;
+      return RichSpanStyle(
+        color: clearColor ? null : merged.color,
+        fontSize: clearFontSize ? null : merged.fontSize,
+        bold: merged.bold,
+        italic: merged.italic,
+        underline: merged.underline,
+        strike: merged.strike,
+        code: merged.code,
+        link: merged.link,
+      );
+    }
+
+    final next = <RichStyleRange>[];
+    for (final range in _ranges) {
+      if (range.end <= from || range.start >= toEnd) {
+        next.add(range);
+        continue;
+      }
+      if (range.start < from) {
+        next.add(RichStyleRange(range.start, from, range.style));
+      }
+      if (range.end > toEnd) {
+        next.add(RichStyleRange(toEnd, range.end, range.style));
+      }
+      next.add(RichStyleRange(from, toEnd, overlapStyle(range.style)));
+    }
+    if (!next.any((r) => r.start == from && r.end == toEnd)) {
+      next.add(RichStyleRange(from, toEnd, effective));
+    }
+    _ranges = _mergeRanges(next);
+    notifyListeners();
+  }
+
+  List<RichStyleRange> _mergeRanges(List<RichStyleRange> input) {
+    final sorted = [...input]..sort((a, b) => a.start.compareTo(b.start));
+    final merged = <RichStyleRange>[];
+    for (final range in sorted) {
+      if (merged.isNotEmpty &&
+          merged.last.end == range.start &&
+          merged.last.style.color == range.style.color &&
+          merged.last.style.fontSize == range.style.fontSize &&
+          merged.last.style.bold == range.style.bold &&
+          merged.last.style.italic == range.style.italic &&
+          merged.last.style.underline == range.style.underline &&
+          merged.last.style.strike == range.style.strike &&
+          merged.last.style.code == range.style.code &&
+          merged.last.style.link == range.style.link) {
+        merged[merged.length - 1] =
+            RichStyleRange(merged.last.start, range.end, range.style);
+      } else {
+        merged.add(range);
+      }
+    }
+    return merged;
+  }
+
+  List<RichSpan> toSpans() {
+    if (text.isEmpty) return <RichSpan>[];
+    final boundaries = <int>{0, text.length};
+    for (final range in _ranges) {
+      if (range.start >= 0 && range.start <= text.length) {
+        boundaries.add(range.start);
+      }
+      if (range.end >= 0 && range.end <= text.length) {
+        boundaries.add(range.end);
+      }
+    }
+    final points = boundaries.toList()..sort();
+    final spans = <RichSpan>[];
+    for (var i = 0; i < points.length - 1; i++) {
+      final start = points[i];
+      final end = points[i + 1];
+      if (end <= start) continue;
+      var style = const RichSpanStyle();
+      for (final range in _ranges) {
+        if (range.start <= start && range.end >= end) {
+          style = style.merge(range.style);
+        }
+      }
+      spans.add(RichSpan(text.substring(start, end), style));
+    }
+    return spans;
+  }
+
+  @override
+  TextSpan buildTextSpan({
+    required BuildContext? context,
+    TextStyle? style,
+    required bool withComposing,
   }) {
-    return RichBlock(
-      kind: kind ?? this.kind,
-      text: text ?? this.text,
-      start: start ?? this.start,
-      end: end ?? this.end,
-      alt: alt ?? this.alt,
-      ordinal: ordinal ?? this.ordinal,
+    final base = style ?? const TextStyle();
+    final spans = toSpans();
+    if (spans.isEmpty) return TextSpan(style: base, text: text);
+    return TextSpan(
+      style: base,
+      children: [
+        for (final span in spans)
+          TextSpan(
+            text: span.text,
+            style: _styleOf(span.style).merge(base),
+          ),
+      ],
     );
   }
 
-  bool get isHeading =>
-      kind == RichBlockKind.heading1 ||
-      kind == RichBlockKind.heading2 ||
-      kind == RichBlockKind.heading3;
+  TextStyle _styleOf(RichSpanStyle style) => TextStyle(
+        color: style.color != null ? _parseColor(style.color) : null,
+        fontSize: style.fontSize,
+        fontWeight: style.bold ? FontWeight.w700 : null,
+        fontStyle: style.italic ? FontStyle.italic : null,
+        decoration: _decorationOf(style),
+        fontFamily: style.code ? 'monospace' : null,
+      );
 
-  bool get isTextEditable => kind != RichBlockKind.image && kind != RichBlockKind.divider;
-
-  String get prefix {
-    switch (kind) {
-      case RichBlockKind.heading1:
-        return '# ';
-      case RichBlockKind.heading2:
-        return '## ';
-      case RichBlockKind.heading3:
-        return '### ';
-      case RichBlockKind.bullet:
-        return '- ';
-      case RichBlockKind.numbered:
-        return '$ordinal. ';
-      case RichBlockKind.quote:
-        return '> ';
-      case RichBlockKind.code:
-        return '```\n';
-      default:
-        return '';
-    }
+  TextDecoration? _decorationOf(RichSpanStyle style) {
+    final decorations = <TextDecoration>[];
+    if (style.underline) decorations.add(TextDecoration.underline);
+    if (style.strike) decorations.add(TextDecoration.lineThrough);
+    if (decorations.isEmpty) return null;
+    return TextDecoration.combine(decorations);
   }
 
-  String get suffix => kind == RichBlockKind.code ? '\n```' : '';
-
-  String get raw {
-    switch (kind) {
-      case RichBlockKind.image:
-        return '![${alt.isEmpty ? '图片' : alt}]($text)';
-      case RichBlockKind.divider:
-        return '---';
-      case RichBlockKind.code:
-        return '```\n$text\n```';
-      default:
-        return '$prefix$text';
-    }
-  }
-}
-
-final RegExp _imageLinePattern =
-    RegExp(r'^!\[([^\]]*)\]\(\s*<?([^)\s>]+)>?\s*\)$');
-final RegExp _dividerPattern = RegExp(r'^\s*(?:-{3,}|\*{3,}|_{3,})\s*$');
-final RegExp _headingPattern = RegExp(r'^(#{1,3})\s+(.*)$');
-final RegExp _bulletPattern = RegExp(r'^\s*[-*+]\s+(.*)$');
-final RegExp _numberedPattern = RegExp(r'^\s*(\d+)\.\s+(.*)$');
-final RegExp _quotePattern = RegExp(r'^>\s?(.*)$');
-
-/// 把 Markdown 全文解析为可独立编辑的富文本块。
-List<RichBlock> parseRichBlocks(String source) {
-  final blocks = <RichBlock>[];
-  final lines = source.split('\n');
-  var offset = 0;
-  RichBlockKind? paragraphKind;
-  var paragraphStart = 0;
-  var paragraphEnd = 0;
-  final paragraphLines = <String>[];
-  var numberedOrdinal = 1;
-
-  void flushParagraph() {
-    if (paragraphLines.isEmpty) return;
-    blocks.add(RichBlock(
-      kind: paragraphKind ?? RichBlockKind.paragraph,
-      text: paragraphLines.join('\n'),
-      start: paragraphStart,
-      end: paragraphEnd,
-    ));
-    paragraphLines.clear();
-    paragraphKind = null;
-  }
-
-  for (var i = 0; i < lines.length; i++) {
-    final line = lines[i];
-    final lineStart = offset;
-    final hasCR = line.endsWith('\r');
-    final rawLine = hasCR ? line.substring(0, line.length - 1) : line;
-    final lineEnd = lineStart + rawLine.length;
-    offset = lineStart + line.length + 1;
-
-    if (rawLine.trimLeft().startsWith('```')) {
-      flushParagraph();
-      final codeStart = lineStart;
-      final codeLines = <String>[];
-      var codeEnd = lineEnd;
-      var j = i + 1;
-      for (; j < lines.length; j++) {
-        final inner = lines[j];
-        final innerStart = offset;
-        final innerHasCR = inner.endsWith('\r');
-        final innerRaw = innerHasCR ? inner.substring(0, inner.length - 1) : inner;
-        offset = innerStart + inner.length + 1;
-        if (innerRaw.trimLeft().startsWith('```')) {
-          codeEnd = innerStart + innerRaw.length;
-          break;
-        }
-        codeLines.add(innerRaw);
+  Color? _parseColor(String? value) {
+    if (value == null || value.isEmpty) return null;
+    final hex = value.replaceFirst('#', '');
+    try {
+      if (hex.length == 6) {
+        return Color(int.parse('FF$hex', radix: 16));
       }
-      blocks.add(RichBlock(
-        kind: RichBlockKind.code,
-        text: codeLines.join('\n'),
-        start: codeStart,
-        end: i == j ? lineEnd : codeEnd,
-      ));
-      i = j;
-      continue;
-    }
-
-    if (rawLine.trim().isEmpty) {
-      flushParagraph();
-      continue;
-    }
-
-    final imageMatch = _imageLinePattern.firstMatch(rawLine);
-    if (imageMatch != null) {
-      flushParagraph();
-      blocks.add(RichBlock(
-        kind: RichBlockKind.image,
-        text: imageMatch.group(2) ?? '',
-        alt: imageMatch.group(1) ?? '图片',
-        start: lineStart,
-        end: lineEnd,
-      ));
-      continue;
-    }
-
-    if (_dividerPattern.hasMatch(rawLine)) {
-      flushParagraph();
-      blocks.add(RichBlock(
-        kind: RichBlockKind.divider,
-        text: '',
-        start: lineStart,
-        end: lineEnd,
-      ));
-      continue;
-    }
-
-    final headingMatch = _headingPattern.firstMatch(rawLine);
-    if (headingMatch != null) {
-      flushParagraph();
-      final level = (headingMatch.group(1) ?? '#').length;
-      blocks.add(RichBlock(
-        kind: level == 1
-            ? RichBlockKind.heading1
-            : (level == 2 ? RichBlockKind.heading2 : RichBlockKind.heading3),
-        text: headingMatch.group(2) ?? '',
-        start: lineStart,
-        end: lineEnd,
-      ));
-      continue;
-    }
-
-    final bulletMatch = _bulletPattern.firstMatch(rawLine);
-    if (bulletMatch != null) {
-      flushParagraph();
-      blocks.add(RichBlock(
-        kind: RichBlockKind.bullet,
-        text: bulletMatch.group(1) ?? '',
-        start: lineStart,
-        end: lineEnd,
-      ));
-      continue;
-    }
-
-    final numberedMatch = _numberedPattern.firstMatch(rawLine);
-    if (numberedMatch != null) {
-      flushParagraph();
-      numberedOrdinal = int.tryParse(numberedMatch.group(1) ?? '1') ?? 1;
-      blocks.add(RichBlock(
-        kind: RichBlockKind.numbered,
-        text: numberedMatch.group(2) ?? '',
-        start: lineStart,
-        end: lineEnd,
-        ordinal: numberedOrdinal,
-      ));
-      continue;
-    }
-
-    final quoteMatch = _quotePattern.firstMatch(rawLine);
-    if (quoteMatch != null) {
-      flushParagraph();
-      blocks.add(RichBlock(
-        kind: RichBlockKind.quote,
-        text: quoteMatch.group(1) ?? '',
-        start: lineStart,
-        end: lineEnd,
-      ));
-      continue;
-    }
-
-    if (paragraphLines.isEmpty) {
-      paragraphKind = RichBlockKind.paragraph;
-      paragraphStart = lineStart;
-    }
-    paragraphLines.add(rawLine);
-    paragraphEnd = lineEnd;
-  }
-  flushParagraph();
-
-  // 连续编号列表在展示时按自然序号递增。
-  var lastNumber = 0;
-  for (var i = 0; i < blocks.length; i++) {
-    final block = blocks[i];
-    if (block.kind == RichBlockKind.numbered) {
-      lastNumber++;
-      if (block.ordinal != lastNumber) {
-        blocks[i] = block.copyWith(ordinal: lastNumber);
+      if (hex.length == 8) {
+        return Color(int.parse(hex, radix: 16));
       }
-    } else {
-      lastNumber = 0;
+      if (hex.length == 3) {
+        final expanded = hex.split('').map((c) => '$c$c').join();
+        return Color(int.parse('FF$expanded', radix: 16));
+      }
+    } catch (_) {
+      return null;
     }
+    return _namedColors[value.toLowerCase()];
   }
-  return blocks;
 }
 
-/// 按块重新拼装 Markdown，未编辑的区间直接保留原文。
-String serializeRichBlocks(String source, List<RichBlock> blocks) {
-  final buffer = StringBuffer();
-  var cursor = 0;
-  for (final block in blocks) {
-    if (block.start < cursor) continue;
-    buffer.write(source.substring(cursor, block.start));
-    buffer.write(block.raw);
-    cursor = block.end;
-  }
-  buffer.write(source.substring(cursor));
-  return buffer.toString();
-}
-
-/// 在指定偏移后插入图片块，返回新全文与第一个图片块的索引。
-ImageInsertResult insertImageBlocks(
-  String source,
-  int offset,
-  List<String> references,
-) {
-  final insertAt = offset.clamp(0, source.length);
-  var insertion = '';
-  for (final ref in references) {
-    insertion += '\n\n![图片]($ref)';
-  }
-  insertion += '\n\n';
-  final nextSource =
-      source.substring(0, insertAt) + insertion + source.substring(insertAt);
-  final blocks = parseRichBlocks(nextSource);
-  var firstIndex = -1;
-  for (var i = 0; i < blocks.length; i++) {
-    if (blocks[i].start >= insertAt && blocks[i].kind == RichBlockKind.image) {
-      firstIndex = i;
-      break;
-    }
-  }
-  return ImageInsertResult(source: nextSource, firstImageIndex: firstIndex);
-}
-
-class ImageInsertResult {
-  const ImageInsertResult({
-    required this.source,
-    required this.firstImageIndex,
-  });
-
-  final String source;
-  final int firstImageIndex;
-}
+const Map<String, Color> _namedColors = <String, Color>{
+  'black': Colors.black,
+  'white': Colors.white,
+  'red': Colors.red,
+  'green': Colors.green,
+  'blue': Colors.blue,
+  'gray': Colors.grey,
+  'grey': Colors.grey,
+  'orange': Colors.orange,
+  'purple': Colors.purple,
+  'yellow': Colors.yellow,
+};
 
 class _BlockState {
   _BlockState(this.block)
-      : controller = TextEditingController(text: block.text),
+      : controller = RichTextEditingController(),
         focusNode = FocusNode(),
         key = GlobalKey();
 
   RichBlock block;
-  final TextEditingController controller;
+  final RichTextEditingController controller;
   final FocusNode focusNode;
   final GlobalKey key;
+
+  void syncFromBlock() {
+    controller.value = TextEditingValue(text: block.text);
+    controller.setRanges(_rangesFromSpans(block.spans));
+  }
 
   void dispose() {
     controller.dispose();
@@ -342,30 +236,60 @@ class _BlockState {
   }
 }
 
-/// 富文本块级所见即所得编辑器。
-///
-/// 底层继续以 Markdown 文本存储，保证搜索、导出、备份、翻译、目录与
-/// 图片 ZIP 打包等既有能力完全一致；编辑时按标题、段落、列表、引用、
-/// 代码块、图片分块展示，图片直接呈现缩略图，无需手动编写 Markdown 语法。
+List<RichStyleRange> _rangesFromSpans(List<RichSpan> spans) {
+  final ranges = <RichStyleRange>[];
+  var offset = 0;
+  for (final span in spans) {
+    final end = offset + span.text.length;
+    if (!span.style.isEmpty) {
+      ranges.add(RichStyleRange(offset, end, span.style));
+    }
+    offset = end;
+  }
+  return ranges;
+}
+
+const List<Color> _paletteColors = <Color>[
+  Color(0xFFE53935),
+  Color(0xFFFB8C00),
+  Color(0xFFFDD835),
+  Color(0xFF43A047),
+  Color(0xFF00ACC1),
+  Color(0xFF1E88E5),
+  Color(0xFF5E35B1),
+  Color(0xFFD81B60),
+  Color(0xFF424242),
+  Color(0xFF757575),
+  Color(0xFFFFFFFF),
+  Color(0xFF000000),
+];
+
+/// 所见即所得富文本编辑器：支持字体颜色、字号、行内样式、图片与剪贴板粘贴。
 class RichTextEditor extends StatefulWidget {
   const RichTextEditor({
     Key? key,
     required this.value,
     required this.onChanged,
+    required this.readOnly,
     required this.scale,
     required this.palette,
     this.imageDirectory,
     this.scrollController,
-    this.trailingToolbar,
+    this.onInsertImage,
+    this.onPasteImageBytes,
+    this.onImageError,
   }) : super(key: key);
 
   final String value;
   final ValueChanged<String> onChanged;
+  final bool readOnly;
   final double scale;
   final AppPalette palette;
   final String? imageDirectory;
   final ScrollController? scrollController;
-  final Widget? trailingToolbar;
+  final VoidCallback? onInsertImage;
+  final Future<String?> Function(Uint8List bytes)? onPasteImageBytes;
+  final ValueChanged<String>? onImageError;
 
   @override
   State<RichTextEditor> createState() => RichTextEditorState();
@@ -375,37 +299,6 @@ class RichTextEditorState extends State<RichTextEditor> {
   late String _source;
   List<_BlockState> _blocks = <_BlockState>[];
   int _focusedIndex = -1;
-
-  /// 解析块，并保证存在可输入的正文块。
-  ///
-  /// 空笔记如果没有任何块，编辑器只会显示提示文字而没有输入框；
-  /// 块末尾按回车产生的空行也会被 [parseRichBlocks] 忽略，导致无法换行分段。
-  /// 这两种情况都补一个空段落块，序列化时保持原文不变。
-  List<RichBlock> _parseBlocks(String source) {
-    final blocks = parseRichBlocks(source);
-    if (blocks.isEmpty) {
-      blocks.add(const RichBlock(
-        kind: RichBlockKind.paragraph,
-        text: '',
-        start: 0,
-        end: 0,
-      ));
-      return blocks;
-    }
-    final last = blocks.last;
-    if (last.end < source.length) {
-      final trailing = source.substring(last.end);
-      if (trailing.trim().isEmpty) {
-        blocks.add(RichBlock(
-          kind: RichBlockKind.paragraph,
-          text: '',
-          start: source.length,
-          end: source.length,
-        ));
-      }
-    }
-    return blocks;
-  }
 
   @override
   void initState() {
@@ -441,11 +334,32 @@ class RichTextEditorState extends State<RichTextEditor> {
     super.dispose();
   }
 
+  /// 保证至少有一个可输入块，且末尾空行也有对应块。
+  List<RichBlock> _parseBlocks(String html) {
+    final blocks = parseRichHtml(html);
+    if (blocks.isEmpty) {
+      blocks.add(RichBlock(kind: RichBlockKind.paragraph));
+      return blocks;
+    }
+    final last = blocks.last;
+    if (last.kind == RichBlockKind.paragraph &&
+        last.text.isEmpty &&
+        last.spans.isEmpty) {
+      return blocks;
+    }
+    blocks.add(RichBlock(kind: RichBlockKind.paragraph));
+    return blocks;
+  }
+
   void _rebuildStates(List<RichBlock> blocks, {int? focusIndex}) {
     for (final block in _blocks) {
       block.dispose();
     }
-    _blocks = blocks.map((block) => _BlockState(block)).toList();
+    _blocks = blocks.map((block) {
+      final state = _BlockState(block);
+      state.syncFromBlock();
+      return state;
+    }).toList();
     for (var i = 0; i < _blocks.length; i++) {
       final index = i;
       _blocks[i].controller.addListener(() => _onBlockTextChanged(index));
@@ -459,7 +373,9 @@ class RichTextEditorState extends State<RichTextEditor> {
   }
 
   void _emitSource() {
-    widget.onChanged(_source);
+    widget.onChanged(serializeRichHtml(
+      _blocks.map((state) => state.block).toList(),
+    ));
   }
 
   void _onBlockTextChanged(int index) {
@@ -469,7 +385,7 @@ class RichTextEditorState extends State<RichTextEditor> {
     final newText = state.controller.text;
     if (newText == old.text) return;
 
-    // 输入换行时自动拆分块，提供类似富文本编辑器的回车体验。
+    // 输入换行时拆分为新的富文本块，提供自然的换行体验。
     final selection = state.controller.selection;
     if (selection.isCollapsed &&
         newText.length == old.text.length + 1 &&
@@ -483,40 +399,19 @@ class RichTextEditorState extends State<RichTextEditor> {
       return;
     }
 
-    final newRaw = old.kind == RichBlockKind.image
-        ? old.raw
-        : (old.kind == RichBlockKind.code
-            ? '```\n$newText\n```'
-            : '${old.prefix}$newText');
-    final delta = newRaw.length - (old.end - old.start);
-    _source = _source.substring(0, old.start) +
-        newRaw +
-        _source.substring(old.end);
-    state.block = old.copyWith(
-      text: newText,
-      end: old.start + newRaw.length,
-    );
-    for (var i = index + 1; i < _blocks.length; i++) {
-      final next = _blocks[i].block;
-      if (next.start < old.end) continue;
-      _blocks[i].block = next.copyWith(
-        start: next.start + delta,
-        end: next.end + delta,
-      );
-    }
+    state.block = old.copyWith(spans: state.controller.toSpans());
     _emitSource();
   }
 
-  /// 结构性修改后按新全文重建块，并尽量恢复光标。
-  void _replaceSource(String nextSource, {int? focusIndex, int? cursor}) {
+  void _replaceSource(String nextHtml, {int? focusIndex, int? cursor}) {
     final target = focusIndex ?? _focusedIndex;
     final selection = target >= 0 &&
             target < _blocks.length &&
             _blocks[target].block.isTextEditable
         ? _blocks[target].controller.selection
         : null;
-    _source = nextSource;
-    _rebuildStates(_parseBlocks(nextSource));
+    _source = nextHtml;
+    _rebuildStates(_parseBlocks(nextHtml));
     if (target >= 0 && target < _blocks.length) {
       final block = _blocks[target];
       if (block.block.isTextEditable) {
@@ -533,112 +428,143 @@ class RichTextEditorState extends State<RichTextEditor> {
     _emitSource();
   }
 
-  /// 把当前块切换为另一种块类型（保留文本内容）。
-  void changeBlockKind(int index, RichBlockKind kind) {
-    if (index < 0 || index >= _blocks.length) return;
+  /// 对当前焦点块的选区应用行内样式（字体颜色、字号、粗体等）。
+  void applyStyle(RichSpanStyle delta) {
+    final index = _focusedIndex;
+    if (index < 0 || index >= _blocks.length || widget.readOnly) return;
     final state = _blocks[index];
-    final old = state.block;
-    if (!old.isTextEditable || old.kind == kind) return;
-    final next = old.copyWith(kind: kind, ordinal: 1);
-    final nextSource = _source.substring(0, old.start) +
-        next.raw +
-        _source.substring(old.end);
-    _replaceSource(nextSource, focusIndex: index);
+    if (!state.block.isTextEditable) return;
+    final selection = state.controller.selection;
+    if (selection.isCollapsed) {
+      widget.onImageError?.call('请先选中要设置样式的文字');
+      return;
+    }
+    state.controller.applyStyle(selection.start, selection.end, delta);
+    state.block = state.block.copyWith(spans: state.controller.toSpans());
+    _emitSource();
   }
 
-  /// 在当前块之后插入一个或多个图片块，返回插入数量。
+  /// 切换当前块类型。
+  void changeBlockKind(int index, RichBlockKind kind) {
+    if (index < 0 || index >= _blocks.length || widget.readOnly) return;
+    final state = _blocks[index];
+    if (!state.block.isTextEditable || state.block.kind == kind) return;
+    state.block = state.block.copyWith(kind: kind);
+    _replaceSource(
+      serializeRichHtml(_blocks.map((s) => s.block).toList()),
+      focusIndex: index,
+    );
+  }
+
+  /// 在当前块之后插入图片块，返回插入数量。
   int insertImages(List<String> references) {
-    if (references.isEmpty) return 0;
-    final insertAt = _focusedIndex >= 0 && _focusedIndex < _blocks.length
-        ? _blocks[_focusedIndex].block.end
-        : _source.length;
-    final result = insertImageBlocks(_source, insertAt, references);
-    _replaceSource(result.source, focusIndex: -1);
-    if (result.firstImageIndex >= 0) {
-      _scrollToBlock(result.firstImageIndex);
+    if (references.isEmpty || widget.readOnly) return 0;
+    final insertAt = (_focusedIndex >= 0 && _focusedIndex < _blocks.length)
+        ? _focusedIndex + 1
+        : _blocks.length;
+    final next = List<RichBlock>.from(_blocks.map((state) => state.block));
+    for (final ref in references) {
+      next.insert(insertAt, RichBlock(kind: RichBlockKind.image, imageRef: ref));
     }
+    _replaceSource(serializeRichHtml(next), focusIndex: -1);
     return references.length;
   }
 
-  /// 删除指定图片块（同时清理紧随其后的一个空行，避免留下空白）。
   void removeImageBlock(int index) {
-    if (index < 0 || index >= _blocks.length) return;
-    final block = _blocks[index].block;
-    if (block.kind != RichBlockKind.image) return;
-    var end = block.end;
-    final remaining = _source.substring(end);
-    if (remaining.startsWith('\n\n')) {
-      end += 2;
-    } else if (remaining.startsWith('\r\n\r\n')) {
-      end += 4;
-    } else if (remaining.startsWith('\n')) {
-      end += 1;
-    }
-    var start = block.start;
-    final before = _source.substring(0, start);
-    if (before.endsWith('\n\n')) {
-      start -= 2;
-    } else if (before.endsWith('\r\n\r\n')) {
-      start -= 4;
-    }
+    if (index < 0 || index >= _blocks.length || widget.readOnly) return;
+    if (_blocks[index].block.kind != RichBlockKind.image) return;
+    final next = List<RichBlock>.from(_blocks.map((s) => s.block));
+    next.removeAt(index);
     _replaceSource(
-      _source.substring(0, start) + _source.substring(end),
+      serializeRichHtml(next),
       focusIndex: index > 0 ? index - 1 : 0,
     );
   }
 
-  /// 对当前焦点块应用行内 Markdown 格式。
-  void applyFormat(MarkdownFormat format) {
-    final index = _focusedIndex;
-    if (index < 0 || index >= _blocks.length) return;
-    final state = _blocks[index];
-    if (!state.block.isTextEditable) return;
-    applyMarkdownFormat(state.controller, format);
-  }
-
-  /// 按目录中的标题序号滚动到对应标题块。
+  /// 按目录标题序号滚动到对应标题块。
   void scrollToHeading(int headingIndex) {
     if (headingIndex < 0) return;
     var count = 0;
-    var target = -1;
     for (var i = 0; i < _blocks.length; i++) {
       if (_blocks[i].block.isHeading) {
         if (count == headingIndex) {
-          target = i;
-          break;
+          final context = _blocks[i].key.currentContext;
+          if (context != null) {
+            Scrollable.ensureVisible(
+              context,
+              duration: const Duration(milliseconds: 220),
+              alignment: 0.15,
+            );
+          }
+          return;
         }
         count++;
       }
     }
-    if (target < 0) {
-      // 未构建的远距标题：按块位置比例做一次近似滚动。
-      final controller = widget.scrollController;
-      if (controller != null && controller.hasClients && _blocks.isNotEmpty) {
-        final ratio = (headingIndex + 1) / (count + 1);
-        final position = controller.position;
-        controller.jumpTo(
-          (position.maxScrollExtent * ratio).clamp(0.0, position.maxScrollExtent),
-        );
+  }
+
+  Future<String?> _savePastedImage(Uint8List bytes) async {
+    try {
+      if (widget.onPasteImageBytes != null) {
+        return await widget.onPasteImageBytes!(bytes);
       }
+      return await NoteImageStore.saveImageBytes(
+        bytes,
+        originalName: 'pasted_${DateTime.now().microsecondsSinceEpoch}.png',
+      );
+    } catch (error) {
+      widget.onImageError?.call('粘贴图片失败：$error');
+      return null;
+    }
+  }
+
+  Future<void> pasteImageFromClipboard() async {
+    if (widget.readOnly) return;
+    try {
+      final image = await Pasteboard.image;
+      if (image == null) {
+        widget.onImageError?.call('剪贴板中没有图片');
+        return;
+      }
+      final ref = await _savePastedImage(image);
+      if (ref != null) insertImages([ref]);
+    } catch (error) {
+      widget.onImageError?.call('读取剪贴板图片失败：$error');
+    }
+  }
+
+  Future<void> _handlePasteIntent() async {
+    if (widget.readOnly) return;
+    Uint8List? image;
+    try {
+      image = await Pasteboard.image;
+    } catch (_) {}
+    if (image != null) {
+      final ref = await _savePastedImage(image);
+      if (ref != null) insertImages([ref]);
       return;
     }
-    _scrollToBlock(target);
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    final text = data?.text;
+    if (text == null || text.isEmpty) return;
+    final index = _focusedIndex >= 0 && _focusedIndex < _blocks.length
+        ? _focusedIndex
+        : 0;
+    if (index >= _blocks.length || !_blocks[index].block.isTextEditable) return;
+    final controller = _blocks[index].controller;
+    final selection = controller.selection;
+    final start = selection.start.clamp(0, controller.text.length);
+    final end = selection.end.clamp(start, controller.text.length);
+    controller.value = TextEditingValue(
+      text:
+          '${controller.text.substring(0, start)}$text${controller.text.substring(end)}',
+      selection: TextSelection.collapsed(
+        offset: (start + text.length)
+            .clamp(0, controller.text.length + text.length),
+      ),
+    );
   }
 
-  void _scrollToBlock(int index) {
-    if (index < 0 || index >= _blocks.length) return;
-    final context = _blocks[index].key.currentContext;
-    if (context != null) {
-      Scrollable.ensureVisible(
-        context,
-        duration: const Duration(milliseconds: 220),
-        curve: Curves.easeOutCubic,
-        alignment: 0.15,
-      );
-    }
-  }
-
-  /// 在当前块的光标换行处拆分出新的富文本块。
   void _splitBlockAtNewline(int index, int breakAt) {
     if (index >= _blocks.length) return;
     final state = _blocks[index];
@@ -646,102 +572,219 @@ class RichTextEditorState extends State<RichTextEditor> {
     if (!old.isTextEditable) return;
     final text = state.controller.text;
     if (breakAt < 0 || breakAt >= text.length) return;
-    final before = text.substring(0, breakAt);
-    final after = text.substring(breakAt + 1);
     final newKind = old.kind == RichBlockKind.bullet ||
             old.kind == RichBlockKind.numbered
         ? old.kind
         : RichBlockKind.paragraph;
     final nextOrdinal =
         old.kind == RichBlockKind.numbered ? old.ordinal + 1 : 1;
-    final newBlock = RichBlock(
-      kind: newKind,
-      text: after,
-      start: 0,
-      end: 0,
-      ordinal: nextOrdinal,
+    final next = List<RichBlock>.from(_blocks.map((s) => s.block));
+    next[index] = old.copyWith(spans: _sliceSpans(old.spans, 0, breakAt));
+    next.insert(
+      index + 1,
+      RichBlock(
+        kind: newKind,
+        spans: _sliceSpans(old.spans, breakAt + 1, text.length),
+        ordinal: nextOrdinal,
+      ),
     );
-    final updatedCurrent = old.copyWith(text: before);
-    final nextSource = '${_source.substring(0, old.start)}'
-        '${updatedCurrent.raw}\n${newBlock.raw}'
-        '${_source.substring(old.end)}';
-    _replaceSource(
-      nextSource,
-      focusIndex: index + 1,
-      cursor: 0,
-    );
+    _replaceSource(serializeRichHtml(next), focusIndex: index + 1, cursor: 0);
   }
 
-  Widget _formatButton(
-    String label,
-    IconData icon,
-    MarkdownFormat format,
-  ) {
+  List<RichSpan> _sliceSpans(List<RichSpan> spans, int start, int end) {
+    final result = <RichSpan>[];
+    var offset = 0;
+    for (final span in spans) {
+      final spanEnd = offset + span.text.length;
+      final from = start > offset ? start : offset;
+      final to = end < spanEnd ? end : spanEnd;
+      if (to > from) {
+        result.add(
+          RichSpan(
+            span.text.substring(from - offset, to - offset),
+            span.style,
+          ),
+        );
+      }
+      offset = spanEnd;
+    }
+    return result;
+  }
+
+  Widget _toolButton(String label, IconData icon, VoidCallback onPressed,
+      {bool active = false}) {
     return Tooltip(
       message: label,
       child: IconButton(
-        onPressed: () => applyFormat(format),
-        icon: Icon(icon, size: 19, color: widget.palette.textSecondary),
+        key: label == '插入图片'
+            ? const Key('insert-image-button')
+            : Key('rich-tool-$label'),
+        onPressed: onPressed,
+        icon: Icon(icon,
+            size: 19,
+            color: active
+                ? widget.palette.primary
+                : widget.palette.textSecondary),
         visualDensity: VisualDensity.compact,
       ),
     );
   }
 
-  Widget _kindButton(String label, IconData icon, RichBlockKind kind) {
-    final active = _focusedIndex >= 0 &&
-        _focusedIndex < _blocks.length &&
-        _blocks[_focusedIndex].block.kind == kind;
-    return Tooltip(
-      message: label,
-      child: IconButton(
-        onPressed: () {
-          if (_focusedIndex >= 0) changeBlockKind(_focusedIndex, kind);
-        },
-        icon: Icon(
-          icon,
-          size: 19,
-          color: active ? widget.palette.primary : widget.palette.textSecondary,
-        ),
-        visualDensity: VisualDensity.compact,
+  Future<void> _showColorPicker() async {
+    final picked = await showDialog<String?>(
+      context: context,
+      builder: (dialogContext) {
+        final input = TextEditingController();
+        return AlertDialog(
+          title: const Text('字体颜色'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Wrap(
+                spacing: 10,
+                runSpacing: 10,
+                children: [
+                  for (final color in _paletteColors)
+                    InkWell(
+                      key: Key(
+                          'rich-color-#${color.value.toRadixString(16).substring(2).toUpperCase()}'),
+                      onTap: () => Navigator.pop(dialogContext,
+                          '#${color.value.toRadixString(16).substring(2).toUpperCase()}'),
+                      child: Container(
+                        width: 30,
+                        height: 30,
+                        decoration: BoxDecoration(
+                          color: color,
+                          shape: BoxShape.circle,
+                          border: Border.all(color: Colors.grey.shade500),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 14),
+              TextField(
+                controller: input,
+                decoration: const InputDecoration(
+                  labelText: '自定义颜色，如 #FF5722',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, ''),
+              child: const Text('清除颜色'),
+            ),
+            TextButton(
+              onPressed: () {
+                final value = input.text.trim();
+                Navigator.pop(dialogContext, value.isEmpty ? null : value);
+              },
+              child: const Text('确定'),
+            ),
+          ],
+        );
+      },
+    );
+    if (picked == null) return;
+    if (picked.isEmpty) {
+      applyStyle(const RichSpanStyle(color: ''));
+    } else {
+      applyStyle(RichSpanStyle(color: picked));
+    }
+  }
+
+  Future<void> _showFontSizePicker() async {
+    final picked = await showDialog<double?>(
+      context: context,
+      builder: (dialogContext) => SimpleDialog(
+        title: const Text('字体大小'),
+        children: [
+          for (final size in [12.0, 14.0, 16.0, 18.0, 20.0, 24.0, 28.0])
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(dialogContext, size),
+              child: Text('${size.toInt()} px'),
+            ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(dialogContext, 0),
+            child: const Text('恢复默认'),
+          ),
+        ],
       ),
     );
+    if (picked == null) return;
+    applyStyle(RichSpanStyle(fontSize: picked == 0 ? 0 : picked));
   }
 
   Widget _buildToolbar() {
     final palette = widget.palette;
+    final current = _focusedIndex >= 0 && _focusedIndex < _blocks.length
+        ? _blocks[_focusedIndex].block
+        : null;
     return Container(
-      height: 44,
-      color: palette.sidebar,
-      child: ListView(
+      decoration: BoxDecoration(
+        border: Border(bottom: BorderSide(color: palette.divider)),
+      ),
+      child: SingleChildScrollView(
         scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: 12),
-        children: [
-          _kindButton('正文', Icons.notes, RichBlockKind.paragraph),
-          _kindButton('一级标题', Icons.title, RichBlockKind.heading1),
-          _kindButton('二级标题', Icons.format_size, RichBlockKind.heading2),
-          _kindButton('三级标题', Icons.format_size, RichBlockKind.heading3),
-          _kindButton('无序列表', Icons.format_list_bulleted, RichBlockKind.bullet),
-          _kindButton('有序列表', Icons.format_list_numbered, RichBlockKind.numbered),
-          _kindButton('引用', Icons.format_quote, RichBlockKind.quote),
-          _kindButton('代码块', Icons.data_object, RichBlockKind.code),
-          Container(
-            width: 1,
-            height: 22,
-            margin: const EdgeInsets.symmetric(horizontal: 6, vertical: 11),
-            color: palette.divider,
-          ),
-          _formatButton(shortcutLabel('粗体 Ctrl+B'), Icons.format_bold,
-              MarkdownFormat.bold),
-          _formatButton(shortcutLabel('斜体 Ctrl+I'), Icons.format_italic,
-              MarkdownFormat.italic),
-          _formatButton(shortcutLabel('删除线 Ctrl+Shift+X'),
-              Icons.format_strikethrough, MarkdownFormat.strikethrough),
-          _formatButton(shortcutLabel('行内代码 Ctrl+E'), Icons.code,
-              MarkdownFormat.inlineCode),
-          _formatButton(shortcutLabel('链接 Ctrl+K'), Icons.link,
-              MarkdownFormat.link),
-          if (widget.trailingToolbar != null) widget.trailingToolbar!,
-        ],
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+        child: Row(
+          children: [
+            _toolButton('正文', Icons.notes,
+                () => changeBlockKind(_focusedIndex, RichBlockKind.paragraph),
+                active: current?.kind == RichBlockKind.paragraph),
+            _toolButton('一级标题', Icons.title,
+                () => changeBlockKind(_focusedIndex, RichBlockKind.heading1),
+                active: current?.kind == RichBlockKind.heading1),
+            _toolButton('二级标题', Icons.format_size,
+                () => changeBlockKind(_focusedIndex, RichBlockKind.heading2),
+                active: current?.kind == RichBlockKind.heading2),
+            _toolButton('三级标题', Icons.subject,
+                () => changeBlockKind(_focusedIndex, RichBlockKind.heading3),
+                active: current?.kind == RichBlockKind.heading3),
+            _toolButton('无序列表', Icons.format_list_bulleted,
+                () => changeBlockKind(_focusedIndex, RichBlockKind.bullet),
+                active: current?.kind == RichBlockKind.bullet),
+            _toolButton('有序列表', Icons.format_list_numbered,
+                () => changeBlockKind(_focusedIndex, RichBlockKind.numbered),
+                active: current?.kind == RichBlockKind.numbered),
+            _toolButton('引用', Icons.format_quote,
+                () => changeBlockKind(_focusedIndex, RichBlockKind.quote),
+                active: current?.kind == RichBlockKind.quote),
+            _toolButton('代码块', Icons.data_object,
+                () => changeBlockKind(_focusedIndex, RichBlockKind.code),
+                active: current?.kind == RichBlockKind.code),
+            Container(
+              width: 1,
+              height: 22,
+              margin: const EdgeInsets.symmetric(horizontal: 6),
+              color: palette.divider,
+            ),
+            _toolButton('粗体', Icons.format_bold,
+                () => applyStyle(const RichSpanStyle(bold: true))),
+            _toolButton('斜体', Icons.format_italic,
+                () => applyStyle(const RichSpanStyle(italic: true))),
+            _toolButton('下划线', Icons.format_underlined,
+                () => applyStyle(const RichSpanStyle(underline: true))),
+            _toolButton('删除线', Icons.strikethrough_s,
+                () => applyStyle(const RichSpanStyle(strike: true))),
+            _toolButton('字体颜色', Icons.format_color_text, _showColorPicker),
+            _toolButton('字号', Icons.text_fields, _showFontSizePicker),
+            Container(
+              width: 1,
+              height: 22,
+              margin: const EdgeInsets.symmetric(horizontal: 6),
+              color: palette.divider,
+            ),
+            _toolButton('插入图片', Icons.image_outlined,
+                () => widget.onInsertImage?.call()),
+            _toolButton('粘贴图片', Icons.content_paste_go_outlined,
+                pasteImageFromClipboard),
+          ],
+        ),
       ),
     );
   }
@@ -752,21 +795,33 @@ class RichTextEditorState extends State<RichTextEditor> {
     switch (block.kind) {
       case RichBlockKind.heading1:
         return TextStyle(
-            fontSize: 24 * scale, fontWeight: FontWeight.w700, color: palette.textStrong);
+            fontSize: 24 * scale,
+            fontWeight: FontWeight.w700,
+            color: palette.textStrong);
       case RichBlockKind.heading2:
         return TextStyle(
-            fontSize: 20 * scale, fontWeight: FontWeight.w700, color: palette.textStrong);
+            fontSize: 20 * scale,
+            fontWeight: FontWeight.w700,
+            color: palette.textStrong);
       case RichBlockKind.heading3:
         return TextStyle(
-            fontSize: 17 * scale, fontWeight: FontWeight.w700, color: palette.textStrong);
+            fontSize: 17 * scale,
+            fontWeight: FontWeight.w700,
+            color: palette.textStrong);
       case RichBlockKind.code:
         return TextStyle(
-            fontSize: 14 * scale, height: 1.6, color: palette.textBody, fontFamily: 'monospace');
+            fontSize: 14 * scale,
+            height: 1.6,
+            color: palette.textBody,
+            fontFamily: 'monospace');
       case RichBlockKind.quote:
         return TextStyle(
-            fontSize: 15 * scale, height: 1.7, color: palette.textSecondary);
+            fontSize: 15 * scale,
+            height: 1.7,
+            color: palette.textSecondary);
       default:
-        return TextStyle(fontSize: 16 * scale, height: 1.75, color: palette.textBody);
+        return TextStyle(
+            fontSize: 16 * scale, height: 1.75, color: palette.textBody);
     }
   }
 
@@ -779,6 +834,7 @@ class RichTextEditorState extends State<RichTextEditor> {
       key: Key('rich-block-$index'),
       controller: state.controller,
       focusNode: state.focusNode,
+      readOnly: widget.readOnly,
       minLines: 1,
       maxLines: null,
       keyboardType: TextInputType.multiline,
@@ -787,13 +843,15 @@ class RichTextEditorState extends State<RichTextEditor> {
         hintText: _blocks.length == 1 &&
                 block.kind == RichBlockKind.paragraph &&
                 block.text.isEmpty
-            ? '开始输入正文，富文本模式支持直接插入图片…'
+            ? '开始输入正文，可设置字体颜色、插入或粘贴图片…'
             : '输入内容…',
         border: InputBorder.none,
         filled: false,
         contentPadding: EdgeInsets.zero,
       ),
       onTap: () => setState(() => _focusedIndex = index),
+      onEditingComplete: () {},
+      onSubmitted: (_) {},
     );
 
     Widget content;
@@ -809,20 +867,23 @@ class RichTextEditorState extends State<RichTextEditor> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             NoteImage(
-              source: block.text,
-              alt: block.alt,
+              source: block.imageRef ?? '',
+              alt: block.imageAlt,
               palette: palette,
               imageDirectory: widget.imageDirectory,
             ),
-            Align(
-              alignment: Alignment.centerRight,
-              child: TextButton.icon(
-                key: Key('remove-image-$index'),
-                onPressed: () => removeImageBlock(index),
-                icon: Icon(Icons.delete_outline, size: 16, color: palette.textMuted),
-                label: Text('删除图片', style: TextStyle(fontSize: 12, color: palette.textMuted)),
+            if (!widget.readOnly)
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton.icon(
+                  key: Key('remove-image-$index'),
+                  onPressed: () => removeImageBlock(index),
+                  icon: Icon(Icons.delete_outline,
+                      size: 16, color: palette.textMuted),
+                  label: Text('删除图片',
+                      style: TextStyle(fontSize: 12, color: palette.textMuted)),
+                ),
               ),
-            ),
           ],
         );
         break;
@@ -832,7 +893,9 @@ class RichTextEditorState extends State<RichTextEditor> {
           children: [
             SizedBox(
               width: 22,
-              child: Text('•', style: TextStyle(fontSize: 16 * widget.scale, color: palette.primary)),
+              child: Text('•',
+                  style: TextStyle(
+                      fontSize: 16 * widget.scale, color: palette.primary)),
             ),
             Expanded(child: field),
           ],
@@ -844,7 +907,9 @@ class RichTextEditorState extends State<RichTextEditor> {
           children: [
             SizedBox(
               width: 26,
-              child: Text('${block.ordinal}.', style: TextStyle(fontSize: 16 * widget.scale, color: palette.primary)),
+              child: Text('${block.ordinal}.',
+                  style: TextStyle(
+                      fontSize: 16 * widget.scale, color: palette.primary)),
             ),
             Expanded(child: field),
           ],
@@ -853,8 +918,7 @@ class RichTextEditorState extends State<RichTextEditor> {
       case RichBlockKind.quote:
         content = Container(
           decoration: BoxDecoration(
-            border: Border(left: BorderSide(color: palette.primary, width: 3)),
-          ),
+              border: Border(left: BorderSide(color: palette.primary, width: 3))),
           padding: const EdgeInsets.only(left: 12),
           child: field,
         );
@@ -874,11 +938,10 @@ class RichTextEditorState extends State<RichTextEditor> {
         content = field;
     }
 
-    final verticalPadding = block.isHeading ? 10.0 : 4.0;
     return KeyedSubtree(
       key: state.key,
       child: Padding(
-        padding: EdgeInsets.symmetric(vertical: verticalPadding),
+        padding: EdgeInsets.symmetric(vertical: block.isHeading ? 10.0 : 4.0),
         child: content,
       ),
     );
@@ -888,36 +951,24 @@ class RichTextEditorState extends State<RichTextEditor> {
   Widget build(BuildContext context) {
     return Shortcuts(
       shortcuts: <LogicalKeySet, Intent>{
-        LogicalKeySet(LogicalKeyboardKey.control, LogicalKeyboardKey.keyB):
-            const MarkdownFormatIntent(MarkdownFormat.bold),
-        LogicalKeySet(LogicalKeyboardKey.meta, LogicalKeyboardKey.keyB):
-            const MarkdownFormatIntent(MarkdownFormat.bold),
-        LogicalKeySet(LogicalKeyboardKey.control, LogicalKeyboardKey.keyI):
-            const MarkdownFormatIntent(MarkdownFormat.italic),
-        LogicalKeySet(LogicalKeyboardKey.meta, LogicalKeyboardKey.keyI):
-            const MarkdownFormatIntent(MarkdownFormat.italic),
-        LogicalKeySet(LogicalKeyboardKey.control, LogicalKeyboardKey.keyE):
-            const MarkdownFormatIntent(MarkdownFormat.inlineCode),
-        LogicalKeySet(LogicalKeyboardKey.meta, LogicalKeyboardKey.keyE):
-            const MarkdownFormatIntent(MarkdownFormat.inlineCode),
-        LogicalKeySet(LogicalKeyboardKey.control, LogicalKeyboardKey.keyK):
-            const MarkdownFormatIntent(MarkdownFormat.link),
-        LogicalKeySet(LogicalKeyboardKey.meta, LogicalKeyboardKey.keyK):
-            const MarkdownFormatIntent(MarkdownFormat.link),
+        LogicalKeySet(LogicalKeyboardKey.control, LogicalKeyboardKey.keyV):
+            const PasteTextIntent(SelectionChangedCause.keyboard),
+        LogicalKeySet(LogicalKeyboardKey.meta, LogicalKeyboardKey.keyV):
+            const PasteTextIntent(SelectionChangedCause.keyboard),
       },
       child: Actions(
         actions: {
-          MarkdownFormatIntent: _RichFormatAction(applyFormat),
+          PasteTextIntent: CallbackAction<PasteTextIntent>(
+            onInvoke: (intent) {
+              unawaited(_handlePasteIntent());
+              return true;
+            },
+          ),
         },
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Container(
-              decoration: BoxDecoration(
-                border: Border(bottom: BorderSide(color: widget.palette.divider)),
-              ),
-              child: _buildToolbar(),
-            ),
+            if (!widget.readOnly) _buildToolbar(),
             Expanded(
               child: ListView.builder(
                 controller: widget.scrollController,
@@ -931,13 +982,4 @@ class RichTextEditorState extends State<RichTextEditor> {
       ),
     );
   }
-}
-
-class _RichFormatAction extends Action<MarkdownFormatIntent> {
-  _RichFormatAction(this.onFormat);
-
-  final void Function(MarkdownFormat format) onFormat;
-
-  @override
-  void invoke(MarkdownFormatIntent intent) => onFormat(intent.format);
 }

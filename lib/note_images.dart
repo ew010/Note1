@@ -34,6 +34,8 @@ class NoteImageStore {
 
   static final RegExp _imagePattern =
       RegExp(r'!\[[^\]]*\]\(\s*<?([^)\s>]+)');
+  static final RegExp _htmlImagePattern =
+      RegExp(r'<img\b[^>]*\bsrc\s*=\s*([^\s>]+)', caseSensitive: false);
   static final RegExp _imageExtPattern = RegExp(r'^\.[a-zA-Z0-9]{1,5}$');
   static final RegExp _windowsDrivePattern = RegExp(r'^[a-zA-Z]:[\\/]');
   static final Random _random = Random();
@@ -116,6 +118,16 @@ class NoteImageStore {
     final seen = <String>{};
     for (final match in _imagePattern.allMatches(markdown)) {
       final raw = (match.group(1) ?? '').trim();
+      final name = _localImageName(raw);
+      if (name == null) continue;
+      if (seen.add(name)) result.add('$markdownPrefix$name');
+    }
+    // 兼容富文本 HTML 里的图片嵌入。
+    for (final match in _htmlImagePattern.allMatches(markdown)) {
+      final raw = (match.group(1) ?? '')
+          .replaceAll('"', '')
+          .replaceAll("'", '')
+          .trim();
       final name = _localImageName(raw);
       if (name == null) continue;
       if (seen.add(name)) result.add('$markdownPrefix$name');

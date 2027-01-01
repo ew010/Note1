@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:archive/archive.dart' as archive;
 import 'package:flutter/material.dart';
@@ -20,6 +21,7 @@ import 'package:simple_note/markdown_preview.dart';
 import 'package:simple_note/models.dart';
 import 'package:simple_note/note_format.dart';
 import 'package:simple_note/note_images.dart';
+import 'package:simple_note/rich_html.dart';
 import 'package:simple_note/rich_text_editor.dart';
 import 'package:simple_note/security.dart';
 import 'package:simple_note/storage.dart';
@@ -1677,10 +1679,16 @@ void main() {
       expect(store.noteById('old-1')?.format, NoteFormat.rich);
     });
 
-    test('富文本块解析、序列化与图片插入保持原文', () {
-      const source =
-          '# 标题\n\n第一个段落\n\n- 项目一\n- 项目二\n\n> 引用内容\n\n---\n\n```\n# 不是标题\n```\n\n![配图](images/img_a.png)';
-      final blocks = parseRichBlocks(source);
+    test('富文本 HTML 解析、样式序列化、纯文本与图片引用', () {
+      const html =
+          '<h1>标题</h1><p>第一个段落，<span style="color:#E53935">红色文字</span></p>'
+          '<ul><li>项目一</li><li>项目二</li></ul>'
+          '<blockquote>引用内容</blockquote><hr>'
+          '<pre># 不是标题</pre><p><img src="images/img_a.png" alt="配图"></p>';
+      expect(isRichHtml(html), isTrue);
+      expect(isRichHtml('# Markdown 标题'), isFalse);
+
+      final blocks = parseRichHtml(html);
       expect(
         blocks.map((block) => block.kind).toList(),
         [
@@ -1694,25 +1702,162 @@ void main() {
           RichBlockKind.image,
         ],
       );
-      expect(serializeRichBlocks(source, blocks), source);
+      expect(blocks[1].spans.last.style.color, '#E53935');
+      expect(serializeRichHtml(blocks), contains('color:#E53935'));
+      expect(serializeRichHtml(blocks), contains('src="images/img_a.png"'));
+      expect(richHtmlImageReferences(html), ['images/img_a.png']);
+      expect(NoteImageStore.referencedImages(html), ['images/img_a.png']);
+      expect(richHtmlToPlainText(html), contains('红色文字'));
+      expect(richHtmlToPlainText(html), isNot(contains('color:')));
+      expect(richHtmlHeadings(html).single.title, '标题');
 
-      final edited = blocks[1].copyWith(text: '修改后的段落');
-      final next = serializeRichBlocks(source, [
-        ...blocks.sublist(0, 1),
-        edited,
-        ...blocks.sublist(2),
-      ]);
-      expect(next, contains('修改后的段落'));
-      expect(next, isNot(contains('第一个段落')));
-      expect(next, contains('# 不是标题'));
-      expect(next, contains('![配图](images/img_a.png)'));
+      final markdown = richHtmlToMarkdown(html);
+      expect(markdown, contains('# 标题'));
+      expect(markdown, contains('<span style="color:#E53935">红色文字</span>'));
+      expect(markdown, contains('![配图](images/img_a.png)'));
+      expect(markdown, contains('# 不是标题'));
+    });
 
-      final inserted = insertImageBlocks(next, 0, ['images/img_b.png']);
-      expect(inserted.source, contains('![图片](images/img_b.png)'));
-      final reparsed = parseRichBlocks(inserted.source);
-      expect(reparsed[0].kind, RichBlockKind.image);
-      expect(reparsed[0].text, 'images/img_b.png');
-      expect(inserted.firstImageIndex, 0);
+    test('富文本行内样式控制器按选区渲染真实颜色与字号', () {
+      final controller = RichTextEditingController();
+      controller.value = const TextEditingValue(
+        text: '红色粗体普通',
+        selection: TextSelection(baseOffset: 0, extentOffset: 4),
+      );
+      controller.applyStyle(0, 4, const RichSpanStyle(color: '#E53935', bold: true));
+      final spans = controller.toSpans();
+      expect(spans.length, 2);
+      expect(spans[0].style.color, '#E53935');
+      expect(spans[0].style.bold, isTrue);
+      expect(spans[1].style.isEmpty, isTrue);
+      final rendered = controller.buildTextSpan(
+        context: null,
+        style: const TextStyle(fontSize: 16),
+        withComposing: false,
+      );
+      expect((rendered.children![0] as TextSpan).style?.color,
+          const Color(0xFFE53935));
+      expect((rendered.children![0] as TextSpan).style?.fontWeight,
+          FontWeight.w700);
+      expect(serializeRichHtml([RichBlock(kind: RichBlockKind.paragraph, spans: spans)]),
+          contains('color:#E53935'));
+    });
+
+    testWidgets('富文本选中文字可设置与清除字体颜色，并持久化到 HTML',
+        (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final store = await loadTestStore();
+      final passwordService = await PasswordService.load();
+      final note = store.createNote(format: NoteFormat.rich);
+      store.updateNote(
+        note,
+        title: '颜色笔记',
+        content: '<p>红色文字与默认文字</p>',
+      );
+      await tester.pumpWidget(
+        SimpleNoteApp(store: store, passwordService: passwordService),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('颜色笔记'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('编辑'));
+      await tester.pumpAndSettle();
+
+      final field = find.byKey(const Key('rich-block-0'));
+      await tester.tap(field);
+      await tester.pumpAndSettle();
+      tester.widget<TextField>(field).controller!.selection =
+          const TextSelection(baseOffset: 0, extentOffset: 4);
+      await tester.pump();
+
+      await tester.tap(find.byKey(const Key('rich-tool-字体颜色')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('rich-color-#E53935')));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pumpAndSettle();
+
+      final html = store.noteById(note.id)?.content ?? '';
+      expect(html, contains('<span style="color:#E53935">红色文字</span>'));
+      expect(parseRichHtml(html).first.spans.first.style.color, '#E53935');
+
+      // 切回只读，验证真实颜色渲染到 TextSpan
+      await tester.tap(find.byTooltip('完成编辑'));
+      await tester.pumpAndSettle();
+      final rendered = tester
+          .widget<TextField>(field)
+          .controller!
+          .buildTextSpan(
+            context: tester.element(field),
+            withComposing: false,
+          );
+      expect((rendered.children!.first as TextSpan).style?.color,
+          const Color(0xFFE53935));
+
+      // 再次编辑并清除颜色
+      await tester.tap(find.byTooltip('编辑'));
+      await tester.pumpAndSettle();
+      await tester.tap(field);
+      await tester.pumpAndSettle();
+      tester.widget<TextField>(field).controller!.selection =
+          const TextSelection(baseOffset: 0, extentOffset: 4);
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('rich-tool-字体颜色')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('清除颜色'));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pumpAndSettle();
+      expect(store.noteById(note.id)?.content, isNot(contains('color:')));
+
+      store.dispose();
+    });
+
+    testWidgets('富文本支持从剪贴板粘贴图片并写入 HTML', (tester) async {
+      final directory =
+          Directory.systemTemp.createTempSync('simple_note_paste_');
+      addTearDown(() {
+        NoteImageStore.configureForTesting(null);
+        const MethodChannel('pasteboard').setMockMethodCallHandler(null);
+        if (directory.existsSync()) directory.deleteSync(recursive: true);
+      });
+      NoteImageStore.configureForTesting(directory.path);
+      final pngBytes = Uint8List.fromList(base64Decode(
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII='));
+      const MethodChannel('pasteboard').setMockMethodCallHandler((call) async {
+        if (call.method == 'image') return pngBytes;
+        return null;
+      });
+
+      SharedPreferences.setMockInitialValues({});
+      final store = await loadTestStore();
+      final passwordService = await PasswordService.load();
+      final note = store.createNote(format: NoteFormat.rich);
+      store.updateNote(note, title: '粘贴笔记', content: '<p>正文</p>');
+      await tester.pumpWidget(
+        SimpleNoteApp(store: store, passwordService: passwordService),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('粘贴笔记'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('编辑'));
+      await tester.pumpAndSettle();
+
+      final pasteButton = find.byKey(const Key('rich-tool-粘贴图片'));
+      await tester.ensureVisible(pasteButton);
+      await tester.pumpAndSettle();
+      await tester.runAsync(() async {
+        await tester.tap(pasteButton);
+        await Future<void>.delayed(const Duration(milliseconds: 700));
+      });
+      await tester.pumpAndSettle();
+
+      final html = store.noteById(note.id)?.content ?? '';
+      expect(html, contains('<img src="images/'));
+      expect(richHtmlImageReferences(html).length, 1);
+      expect(directory.listSync().length, 1);
+
+      store.dispose();
     });
 
     testWidgets('富文本模式支持块级所见即所得编辑、插入与删除图片',
@@ -1732,7 +1877,7 @@ void main() {
       store.updateNote(
         note,
         title: '富文本笔记',
-        content: '# 章节标题\n\n正文段落\n\n- 列表项',
+        content: '<h1>章节标题</h1><p>正文段落</p><ul><li>列表项</li></ul>',
       );
       await tester.pumpWidget(
         SimpleNoteApp(store: store, passwordService: passwordService),
@@ -1760,7 +1905,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 500));
       await tester.pumpAndSettle();
       expect(store.noteById(note.id)?.content, contains('新的正文内容'));
-      expect(store.noteById(note.id)?.content, contains('# 章节标题'));
+      expect(store.noteById(note.id)?.content, contains('<h1>章节标题</h1>'));
 
       final richState =
           tester.state<RichTextEditorState>(find.byType(RichTextEditor));
@@ -1769,7 +1914,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(
         store.noteById(note.id)?.content,
-        contains('![图片](images/img_rich.png)'),
+        contains('src="images/img_rich.png"'),
       );
       expect(find.byType(NoteImage), findsOneWidget);
 
@@ -1908,7 +2053,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(
         store.noteById(note.id)?.content,
-        contains('![图片](images/img_empty.png)'),
+        contains('src="images/img_empty.png"'),
       );
       expect(find.byType(NoteImage), findsOneWidget);
 
