@@ -2,7 +2,7 @@
 
 一款**离线优先、无需账号、无服务器**的 Markdown 笔记应用，支持 **Android / Windows / macOS** 三端，基于 Flutter 3.0.x（Dart 2.17）构建。
 
-当前版本：**1.26.3（versionCode 37）** · 仓库：<https://github.com/ew010/Note1>
+当前版本：**1.26.4（versionCode 38）** · 仓库：<https://github.com/ew010/Note1>
 
 所有笔记默认保存在本机 SQLite 数据库中；只有当你主动使用「翻译」或「导入公众号文章」时才会发起网络请求。
 
@@ -80,7 +80,7 @@
 - **笔记默认只读**（`isReadOnly = true`）。只读状态下所见即所得渲染，不提供"阅读模式"切换按钮。
 - 每篇笔记拥有独立的格式字段 `format`（`markdown` / `rich`），**在新建笔记时从弹窗选定，创建后不可更改**，随笔记持久化；旧笔记与旧备份自动按 Markdown 处理。
 - **Markdown 格式**：只读时由 `flutter_markdown` 渲染，点击「编辑」进入 Markdown 源码编辑模式，显示源码格式工具栏与快捷键；**不支持插入图片**。
-- **富文本格式**：正文以 HTML 存储（`<p>`、`<h1>`~`<h3>`、`<ul>`、`<ol>`、`<blockquote>`、`<pre>`、`<hr>`、`<img>` 与 `<span style="color:...; font-size:...">`）。只读与编辑共用**单一连续画布**（整篇只有一个输入框，不再按段落拆成多个输入框）；工具栏提供当前行块格式切换（正文/三级标题/无序与有序列表/引用/代码块）、粗体、斜体、下划线、删除线、**字体颜色**、**字号**、**插入图片**与**粘贴图片**。列表/引用回车自动续前缀，图片以 `WidgetSpan` 内联在正文流中。
+- **富文本格式**：正文以 HTML 存储（`<p>`、`<h1>`~`<h3>`、`<ul>`、`<ol>`、`<blockquote>`、`<pre>`、`<hr>`、`<img>` 与 `<span style="color:...; font-size:...">`）。只读与编辑共用**单一连续画布**（整篇只有一个输入框，不再按段落拆成多个输入框）；工具栏提供当前行块格式切换（正文/三级标题/无序与有序列表/引用/代码块）、粗体、斜体、下划线、删除线、**字体颜色**、**字号**、**插入图片**与**粘贴图片**。列表/引用回车自动续前缀，图片以 112×68 有界紧凑缩略图通过 `WidgetSpan` 内联在正文流中（`BoxFit.contain` 完整显示，不向上溢出遮挡工具栏）。
 - 选中文字后点击「字体颜色」可选择 12 种预设色或输入 `#RRGGBB` / `#RGB` / `#RRGGBBAA` / 颜色名，点击「清除颜色」恢复默认；点击「字号」可选择 12～28 px 或恢复默认。样式通过 `RichTextEditingController.buildTextSpan` 直接渲染为彩色/不同字号的 `TextSpan`，并序列化为 HTML 持久化。
 - 搜索与列表摘要读取 SQLite 的 `plain_text` 列（富文本正文自动提取纯文本），不会命中 HTML 标签与样式属性；目录从 HTML 标题提取；翻译、备份与图片 ZIP 打包同样兼容。
 - **富文本导出**：单篇「导出 Markdown」与「导出当前文件夹 Markdown」点击后弹出格式选择，支持三种方式：
@@ -364,12 +364,12 @@ CI 兼容性处理：
 ### 发布新版本
 
 ```bash
-# 1. 更新 pubspec.yaml 的 version（如 1.26.3+37）
+# 1. 更新 pubspec.yaml 的 version（如 1.26.4+38）
 # 2. 同步 README.md 与 windows/runner/Runner.rc 中的版本号
-git add -A && git commit -m "发布 v1.26.3"
-git tag v1.26.3
+git add -A && git commit -m "发布 v1.26.4"
+git tag v1.26.4
 git push origin main
-git push origin v1.26.3
+git push origin v1.26.4
 ```
 
 > 如果新版 macOS runner 的 Xcode 与 Flutter 3.0.0 不兼容，可在 workflow 中调整 `FLUTTER_VERSION` 或固定 `macos-latest` 的运行器版本。

@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -6,7 +8,6 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:pasteboard/pasteboard.dart';
 
-import 'markdown_preview.dart';
 import 'note_images.dart';
 import 'rich_document.dart';
 import 'rich_html.dart';
@@ -36,6 +37,116 @@ class RichCanvasStyle {
   final bool readOnly;
   final String? imageDirectory;
   final void Function(int offset)? onRemoveImage;
+}
+
+/// 富文本正文流中的紧凑内联图片。
+///
+/// RenderParagraph 给 WidgetSpan 子组件的高度约束是无界的，直接复用块级
+/// NoteImage（最高 560px）会让大图按 middle 对齐向上溢出，盖住上方工具栏。
+/// 这里统一限制为固定小尺寸，图片按 BoxFit.contain 完整显示且不裁切、不溢出。
+class RichInlineImageView extends StatelessWidget {
+  const RichInlineImageView({
+    Key? key,
+    required this.image,
+    required this.palette,
+    this.imageDirectory,
+    this.onRemove,
+  }) : super(key: key);
+
+  static const double boxWidth = 112;
+  static const double boxHeight = 68;
+
+  final RichInlineImage image;
+  final AppPalette palette;
+  final String? imageDirectory;
+  final VoidCallback? onRemove;
+
+  @override
+  Widget build(BuildContext context) {
+    final src = image.ref.trim();
+    final lower = src.toLowerCase();
+    Widget content;
+    if (lower.startsWith('http://') || lower.startsWith('https://')) {
+      content = Image.network(
+        src,
+        fit: BoxFit.contain,
+        errorBuilder: (_, __, ___) => _broken(),
+      );
+    } else if (lower.startsWith('data:')) {
+      final bytes = _decodeDataImage(src);
+      content = bytes == null
+          ? _broken()
+          : Image.memory(
+              bytes,
+              fit: BoxFit.contain,
+              errorBuilder: (_, __, ___) => _broken(),
+            );
+    } else {
+      final path = NoteImageStore.resolveImagePath(
+        src,
+        directory: imageDirectory,
+      );
+      content = (path != null && File(path).existsSync())
+          ? Image.file(
+              File(path),
+              fit: BoxFit.contain,
+              errorBuilder: (_, __, ___) => _broken(),
+            )
+          : _broken();
+    }
+    return SizedBox(
+      width: boxWidth,
+      height: boxHeight,
+      child: Stack(
+        clipBehavior: Clip.antiAlias,
+        children: [
+          Container(
+            decoration: BoxDecoration(
+              color: palette.surface,
+              border: Border.all(color: palette.divider),
+              borderRadius: BorderRadius.circular(6),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: Center(child: content),
+          ),
+          if (onRemove != null)
+            Positioned(
+              right: 2,
+              top: 2,
+              child: InkWell(
+                key: const Key('remove-inline-image'),
+                onTap: onRemove,
+                child: Container(
+                  width: 20,
+                  height: 20,
+                  decoration: BoxDecoration(
+                    color: Colors.black54,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: const Icon(Icons.close, size: 13, color: Colors.white),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _broken() => Icon(
+        Icons.broken_image_outlined,
+        size: 20,
+        color: palette.textSecondary,
+      );
+
+  static Uint8List? _decodeDataImage(String src) {
+    final comma = src.indexOf(',');
+    if (comma < 0 || !src.substring(0, comma).contains(';base64')) return null;
+    try {
+      return base64Decode(src.substring(comma + 1));
+    } catch (_) {
+      return null;
+    }
+  }
 }
 
 /// 连续画布富文本控制器：整篇笔记只有一个 TextField，
@@ -178,6 +289,7 @@ class RichTextEditingController extends TextEditingController {
       if (image != null && to == from + 1) {
         children.add(WidgetSpan(
           alignment: PlaceholderAlignment.middle,
+          baseline: TextBaseline.alphabetic,
           child: _buildInlineImage(image),
         ));
         continue;
@@ -216,36 +328,13 @@ class RichTextEditingController extends TextEditingController {
 
   Widget _buildInlineImage(RichInlineImage image) {
     final cfg = canvasStyle;
-    final noteImage = NoteImage(
-      source: image.ref,
-      alt: image.alt,
+    return RichInlineImageView(
+      image: image,
       palette: cfg?.palette ?? const AppPalette.light(),
       imageDirectory: cfg?.imageDirectory,
-    );
-    if (cfg == null || cfg.readOnly || cfg.onRemoveImage == null) {
-      return noteImage;
-    }
-    return Stack(
-      clipBehavior: Clip.none,
-      children: [
-        noteImage,
-        Positioned(
-          top: 4,
-          right: 4,
-          child: InkWell(
-            key: const Key('remove-inline-image'),
-            onTap: () => cfg.onRemoveImage?.call(image.offset),
-            child: Container(
-              padding: const EdgeInsets.all(4),
-              decoration: BoxDecoration(
-                color: Colors.black54,
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: const Icon(Icons.close, size: 14, color: Colors.white),
-            ),
-          ),
-        ),
-      ],
+      onRemove: (cfg == null || cfg.readOnly || cfg.onRemoveImage == null)
+          ? null
+          : () => cfg.onRemoveImage!.call(image.offset),
     );
   }
 
@@ -865,7 +954,9 @@ class RichTextEditorState extends State<RichTextEditor> {
                         : null,
                     border: InputBorder.none,
                     filled: false,
-                    contentPadding: const EdgeInsets.fromLTRB(24, 16, 24, 32),
+                    // 顶部留出足够余量，容纳内联图片相对文本行 middle 对齐的少量上溢，
+                    // 避免遮挡上方富文本工具栏。
+                    contentPadding: const EdgeInsets.fromLTRB(24, 36, 24, 32),
                   ),
                   onChanged: (_) => _onChanged(),
                 ),

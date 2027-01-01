@@ -2253,7 +2253,14 @@ void main() {
         store.noteById(note.id)?.content,
         contains('src="images/img_rich.png"'),
       );
-      expect(find.byType(NoteImage), findsOneWidget);
+      expect(find.byType(RichInlineImageView), findsOneWidget);
+      // 内联图片必须有界，且不能向上溢出遮挡工具栏。
+      final inlineRect = tester.getRect(find.byType(RichInlineImageView));
+      expect(inlineRect.width, lessThanOrEqualTo(RichInlineImageView.boxWidth));
+      expect(inlineRect.height, lessThanOrEqualTo(RichInlineImageView.boxHeight));
+      final toolbarButtonRect =
+          tester.getRect(find.byKey(const Key('insert-image-button')));
+      expect(inlineRect.top, greaterThanOrEqualTo(toolbarButtonRect.bottom));
 
       await tester.tap(find.byKey(const Key('remove-inline-image')));
       await tester.pump(const Duration(milliseconds: 500));
@@ -2392,7 +2399,7 @@ void main() {
         store.noteById(note.id)?.content,
         contains('src="images/img_empty.png"'),
       );
-      expect(find.byType(NoteImage), findsOneWidget);
+      expect(find.byType(RichInlineImageView), findsOneWidget);
 
       store.dispose();
     });
