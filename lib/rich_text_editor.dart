@@ -873,11 +873,14 @@ class RichTextEditorState extends State<RichTextEditor> {
       keyboardType: TextInputType.multiline,
       style: style,
       decoration: InputDecoration(
-        hintText: _blocks.length == 1 &&
+        // 只在编辑一篇完全空白的新笔记时显示一次引导文案；
+        // 空块（含导入 HTML 的空段落、末尾换行块）与只读模式不显示占位灰字。
+        hintText: !widget.readOnly &&
+                _blocks.length == 1 &&
                 block.kind == RichBlockKind.paragraph &&
                 block.text.isEmpty
             ? '开始输入正文，可设置字体颜色、插入或粘贴图片…'
-            : '输入内容…',
+            : null,
         border: InputBorder.none,
         filled: false,
         contentPadding: EdgeInsets.zero,

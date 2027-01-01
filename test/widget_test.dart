@@ -1780,6 +1780,43 @@ void main() {
           isNull);
     });
 
+    testWidgets('富文本空块不显示「输入内容」占位灰字', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final store = await loadTestStore();
+      final passwordService = await PasswordService.load();
+      final note = store.createNote(format: NoteFormat.rich);
+      store.updateNote(
+        note,
+        title: '空段落笔记',
+        content: '<p>第一段</p><p></p><p></p>',
+      );
+      await tester.pumpWidget(
+        SimpleNoteApp(store: store, passwordService: passwordService),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('空段落笔记'));
+      await tester.pumpAndSettle();
+      expect(find.text('输入内容…'), findsNothing);
+
+      // 编辑模式下多余的空块也不应出现占位灰字
+      await tester.tap(find.byTooltip('编辑'));
+      await tester.pumpAndSettle();
+      expect(find.text('输入内容…'), findsNothing);
+
+      // 全新空白笔记只显示一次引导文案
+      await tester.tap(find.byTooltip('返回列表'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('新建笔记'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('富文本格式'));
+      await tester.pumpAndSettle();
+      expect(find.text('开始输入正文，可设置字体颜色、插入或粘贴图片…'), findsNothing);
+      await tester.tap(find.byTooltip('编辑'));
+      await tester.pumpAndSettle();
+      expect(find.text('开始输入正文，可设置字体颜色、插入或粘贴图片…'), findsOneWidget);
+      expect(find.text('输入内容…'), findsNothing);
+    });
+
     testWidgets('富文本选中文字可设置与清除字体颜色，并持久化到 HTML',
         (tester) async {
       SharedPreferences.setMockInitialValues({});
