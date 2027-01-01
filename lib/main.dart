@@ -450,7 +450,7 @@ class _HomePageState extends State<HomePage> {
         _showMessage('${result.message}（已连同 ${imageNames.length} 张图片导出）');
         return;
       }
-      final markdown = '# ${note.title}\n\n${note.content}';
+      final markdown = noteToMarkdown(note);
       final result = await exportTextFile(
         fileName: '${safeFileName(note.title)}.md',
         content: markdown,

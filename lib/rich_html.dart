@@ -3,6 +3,9 @@ import 'package:html/parser.dart' as html_parser;
 
 import 'document_outline.dart';
 
+/// 连续画布中代表一张内联图片的对象替换字符。
+const String richImagePlaceholder = '\uFFFC';
+
 /// 富文本笔记的块类型。
 enum RichBlockKind {
   paragraph,
@@ -83,15 +86,33 @@ class RichSpanStyle {
       link == null;
 }
 
-/// 一段带样式的文字。
+/// 一段带样式的文字；当 [imageRef] 非空时表示正文流中的内联图片，
+/// 此时 [text] 为 [richImagePlaceholder]。
 class RichSpan {
-  const RichSpan(this.text, [this.style = const RichSpanStyle()]);
+  const RichSpan(
+    this.text, [
+    this.style = const RichSpanStyle(),
+    this.imageRef,
+    this.imageAlt = '图片',
+  ]);
 
   final String text;
   final RichSpanStyle style;
+  final String? imageRef;
+  final String imageAlt;
 
-  RichSpan copyWith({String? text, RichSpanStyle? style}) =>
-      RichSpan(text ?? this.text, style ?? this.style);
+  RichSpan copyWith({
+    String? text,
+    RichSpanStyle? style,
+    String? imageRef,
+    String? imageAlt,
+  }) =>
+      RichSpan(
+        text ?? this.text,
+        style ?? this.style,
+        imageRef ?? this.imageRef,
+        imageAlt ?? this.imageAlt,
+      );
 }
 
 /// 富文本块：标题/段落/列表/引用/代码/分隔线/图片。
@@ -342,6 +363,15 @@ void _collectInline(
       spans.add(RichSpan('\n', style));
       return;
     case 'img':
+      final src = node.attributes['src'] ?? '';
+      if (src.isNotEmpty) {
+        spans.add(RichSpan(
+          richImagePlaceholder,
+          const RichSpanStyle(),
+          src,
+          node.attributes['alt'] ?? '图片',
+        ));
+      }
       return;
     case 'span':
     case 'font':
@@ -367,6 +397,11 @@ List<RichSpan> _mergeSpans(List<RichSpan> spans) {
   if (spans.isEmpty) return spans;
   final merged = <RichSpan>[];
   for (final span in spans) {
+    if (span.imageRef != null ||
+        (merged.isNotEmpty && merged.last.imageRef != null)) {
+      merged.add(span);
+      continue;
+    }
     if (merged.isNotEmpty &&
         merged.last.style.color == span.style.color &&
         merged.last.style.fontSize == span.style.fontSize &&
@@ -427,9 +462,18 @@ String serializeRichHtml(List<RichBlock> blocks) {
   return buffer.toString();
 }
 
+String _formatFontSize(double size) =>
+    size == size.roundToDouble() ? size.toStringAsFixed(0) : size.toString();
+
 String spansToHtml(List<RichSpan> spans) {
   final buffer = StringBuffer();
   for (final span in spans) {
+    if (span.imageRef != null) {
+      buffer.write(
+        '<img src="${_escapeHtml(span.imageRef!)}" alt="${_escapeHtml(span.imageAlt)}">',
+      );
+      continue;
+    }
     var out = _escapeHtml(span.text.replaceAll('\n', '<br>'));
     if (span.style.code) out = '<code>$out</code>';
     if (span.style.bold) out = '<strong>$out</strong>';
@@ -441,7 +485,7 @@ String spansToHtml(List<RichSpan> spans) {
       css.add('color:${span.style.color}');
     }
     if (span.style.fontSize != null) {
-      css.add('font-size:${span.style.fontSize}px');
+      css.add('font-size:${_formatFontSize(span.style.fontSize!)}px');
     }
     if (css.isNotEmpty) out = '<span style="${css.join(';')}">$out</span>';
     final link = span.style.link;
@@ -508,7 +552,11 @@ String richHtmlToPlainText(String html) {
   for (final node in fragment.nodes) {
     walk(node, blockEnd: true);
   }
-  return buffer.toString().replaceAll(RegExp(r'\n{3,}'), '\n\n').trimRight();
+  return buffer
+      .toString()
+      .replaceAll(richImagePlaceholder, '图片')
+      .replaceAll(RegExp(r'\n{3,}'), '\n\n')
+      .trimRight();
 }
 
 /// 提取富文本中的图片引用（含网络与本地路径，由调用方按需过滤）。
@@ -620,6 +668,10 @@ String richHtmlToMarkdown(String html) {
 String _spansToMarkdown(List<RichSpan> spans) {
   final buffer = StringBuffer();
   for (final span in spans) {
+    if (span.imageRef != null) {
+      buffer.write('![${span.imageAlt}](${span.imageRef})');
+      continue;
+    }
     var text = span.text;
     if (span.style.code) text = '`$text`';
     if (span.style.bold) text = '**$text**';
@@ -632,7 +684,7 @@ String _spansToMarkdown(List<RichSpan> spans) {
     }
     final size = span.style.fontSize;
     if (size != null) {
-      text = '<span style="font-size:${size}px">$text</span>';
+      text = '<span style="font-size:${_formatFontSize(size)}px">$text</span>';
     }
     final link = span.style.link;
     if (link != null && link.isNotEmpty) text = '[$text]($link)';

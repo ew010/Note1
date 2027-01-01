@@ -2,7 +2,7 @@
 
 一款**离线优先、无需账号、无服务器**的 Markdown 笔记应用，支持 **Android / Windows / macOS** 三端，基于 Flutter 3.0.x（Dart 2.17）构建。
 
-当前版本：**1.25.0（versionCode 32）** · 仓库：<https://github.com/ew010/Note1>
+当前版本：**1.25.1（versionCode 33）** · 仓库：<https://github.com/ew010/Note1>
 
 所有笔记默认保存在本机 SQLite 数据库中；只有当你主动使用「翻译」或「导入公众号文章」时才会发起网络请求。
 
@@ -82,7 +82,8 @@
 - **Markdown 格式**：只读时由 `flutter_markdown` 渲染，点击「编辑」进入 Markdown 源码编辑模式，显示源码格式工具栏与快捷键；**不支持插入图片**。
 - **富文本格式**：正文以 HTML 存储（`<p>`、`<h1>`~`<h3>`、`<ul>`、`<ol>`、`<blockquote>`、`<pre>`、`<hr>`、`<img>` 与 `<span style="color:...; font-size:...">`）。只读与编辑共用**单一连续画布**（整篇只有一个输入框，不再按段落拆成多个输入框）；工具栏提供当前行块格式切换（正文/三级标题/无序与有序列表/引用/代码块）、粗体、斜体、下划线、删除线、**字体颜色**、**字号**、**插入图片**与**粘贴图片**。列表/引用回车自动续前缀，图片以 `WidgetSpan` 内联在正文流中。
 - 选中文字后点击「字体颜色」可选择 12 种预设色或输入 `#RRGGBB` / `#RGB` / `#RRGGBBAA` / 颜色名，点击「清除颜色」恢复默认；点击「字号」可选择 12～28 px 或恢复默认。样式通过 `RichTextEditingController.buildTextSpan` 直接渲染为彩色/不同字号的 `TextSpan`，并序列化为 HTML 持久化。
-- 搜索与列表摘要读取 SQLite 的 `plain_text` 列（富文本正文自动提取纯文本），不会命中 HTML 标签与样式属性；目录从 HTML 标题提取；导出 Markdown 时保留颜色/字号的内联 HTML 与 `![alt](images/...)` 图片；翻译、备份与图片 ZIP 打包同样兼容。
+- 搜索与列表摘要读取 SQLite 的 `plain_text` 列（富文本正文自动提取纯文本），不会命中 HTML 标签与样式属性；目录从 HTML 标题提取；翻译、备份与图片 ZIP 打包同样兼容。
+- **富文本导出**：单篇「导出 Markdown」与「导出当前文件夹 Markdown」都会把 HTML 转为 Markdown 兼容文本（标题 `#`~`###`、列表 `-`/`1.`、引用 `>`、代码围栏、粗斜体/删除线，颜色与字号以 `<span style="...">` 内联保留，正文中间的内联图片转为 `![alt](images/...)`）；引用了本地图片时自动导出为 ZIP（`.md` + `images/`）。完整备份 JSON/ZIP 则原样保留 HTML 与 `format` 字段，可无损还原。
 - 两种模式共用同一份标题栏：左侧为返回按钮（窄屏/平板显示）与文件夹归属下拉，右侧仅保留「编辑 / 完成编辑」「文档目录」和右上角三点菜单。
 - 编辑器底部状态栏显示「自动保存到本机」和当前字数；Markdown 源码模式超过 **3 万字**时额外提示「大文档源码编辑可能较慢」，富文本编辑器整篇使用单个可滚动 `TextField`，无需多块控制器。
 
@@ -261,7 +262,7 @@ simple_note/
 │   ├── wechat_import.dart        公众号链接提取、HTML 抓取与 Markdown 转换
 │   └── wechat_import_dialog.dart 公众号导入弹窗
 ├── test/
-│   └── widget_test.dart          59 项单元与 Widget 测试
+│   └── widget_test.dart          60 项单元与 Widget 测试
 ├── android/                      Android 工程（包名 com.localnote.simple_note，INTERNET 权限）
 ├── windows/                      Windows 工程（含 runner/sqlite3.dll 与 CMake 安装规则）
 ├── macos/                        macOS 工程（Podfile、entitlements、构建脚本）
@@ -357,9 +358,9 @@ CI 兼容性处理：
 ### 发布新版本
 
 ```bash
-# 1. 更新 pubspec.yaml 的 version（如 1.25.0+32）
+# 1. 更新 pubspec.yaml 的 version（如 1.25.1+33）
 # 2. 同步 README.md 与 windows/runner/Runner.rc 中的版本号
-git add -A && git commit -m "发布 v1.25.0"
+git add -A && git commit -m "发布 v1.25.1"
 git tag v1.24.0
 git push origin main
 git push origin v1.24.0
@@ -392,7 +393,7 @@ git push origin v1.24.0
 
 ## 测试
 
-`test/widget_test.dart` 包含 **59 项**自动化测试，覆盖：
+`test/widget_test.dart` 包含 **60 项**自动化测试，覆盖：
 
 - 文件夹与笔记 CRUD、搜索（含特殊字符与上锁笔记）、旧版 SharedPreferences 数据迁移；
 - SQLite 3000 篇笔记批量导入、搜索与增量更新、旧表 `format` 列补齐；

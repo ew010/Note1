@@ -18,8 +18,8 @@ export 'rich_document.dart'
         RichImageInsert,
         RichStyleRange,
         RichLineFormat,
-        RichInlineImage,
-        richImagePlaceholder;
+        RichInlineImage;
+export 'rich_html.dart' show richImagePlaceholder;
 
 /// 连续画布的渲染配置，供控制器在 buildTextSpan 中渲染内联图片与前缀。
 class RichCanvasStyle {

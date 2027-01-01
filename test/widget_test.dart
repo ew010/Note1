@@ -1758,6 +1758,25 @@ void main() {
       expect(richHtmlImageReferences(withoutImage.toHtml()), isEmpty);
     });
 
+    test('连续画布富文本导出 Markdown 保留标题、样式与内联图片', () {
+      const html =
+          '<h1>第一章</h1><p>普通与<span style="color:#E53935; font-size:20px">红色大字</span>文字'
+          '<img src="images/img_a.png" alt="配图">继续</p><ul><li>要点一</li></ul>';
+      final doc = RichDocument.fromHtml(html);
+      final markdown = noteToMarkdown(Note(
+        title: '导出测试',
+        content: doc.toHtml(),
+        format: NoteFormat.rich,
+      ));
+      expect(markdown, startsWith('# 导出测试\n\n'));
+      expect(markdown, contains('# 第一章'));
+      expect(markdown, contains('<span style="color:#E53935">'));
+      expect(markdown, contains('font-size:20px'));
+      expect(markdown, contains('![配图](images/img_a.png)'));
+      expect(markdown, contains('- 要点一'));
+      expect(markdown, isNot(contains('<h1>')));
+    });
+
     test('富文本行内样式控制器按选区渲染真实颜色与字号', () {
       final controller = RichTextEditingController();
       controller.value = const TextEditingValue(

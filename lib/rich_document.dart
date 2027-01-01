@@ -8,10 +8,6 @@ class RichImageInsert {
   final int offset;
 }
 
-/// 连续画布中代表一张内联图片的对象替换字符。
-/// WidgetSpan 在 TextSpan 纯文本中同样占 1 个字符，与光标偏移严格一一对应。
-const String richImagePlaceholder = '\uFFFC';
-
 /// 连续画布中某一行的块格式。
 class RichLineFormat {
   const RichLineFormat(this.kind, {this.ordinal = 1});
@@ -97,6 +93,11 @@ class RichDocument {
       } else {
         for (final span in block.spans) {
           final start = buffer.length;
+          if (span.imageRef != null) {
+            buffer.write(richImagePlaceholder);
+            images.add(RichInlineImage(start, span.imageRef!, span.imageAlt));
+            continue;
+          }
           buffer.write(span.text);
           final end = buffer.length;
           if (!span.style.isEmpty) {
