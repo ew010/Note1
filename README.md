@@ -2,7 +2,7 @@
 
 一款**离线优先、无需账号、无服务器**的 Markdown 笔记应用，支持 **Android / Windows / macOS** 三端，基于 Flutter 3.0.x（Dart 2.17）构建。
 
-当前版本：**1.26.2（versionCode 36）** · 仓库：<https://github.com/ew010/Note1>
+当前版本：**1.26.3（versionCode 37）** · 仓库：<https://github.com/ew010/Note1>
 
 所有笔记默认保存在本机 SQLite 数据库中；只有当你主动使用「翻译」或「导入公众号文章」时才会发起网络请求。
 
@@ -210,6 +210,8 @@
 
 数据库文件：`应用文档目录/simple_note.sqlite`，启用 `PRAGMA journal_mode = WAL`。
 
+Android 端在 `android/app/src/main/jniLibs/` 随包提供 `arm64-v8a`、`armeabi-v7a`、`x86_64` 三种架构的 `libsqlite3.so`（SQLite 3.38.3），不依赖系统开放私有原生库，兼容 Android 9 及限制更严格的定制系统；最低支持 Android 4.1（API 16）。
+
 | 表 | 字段 | 说明 |
 | --- | --- | --- |
 | `meta` | `key`, `value` | 记录 `legacy_migrated` 迁移标记 |
@@ -362,12 +364,12 @@ CI 兼容性处理：
 ### 发布新版本
 
 ```bash
-# 1. 更新 pubspec.yaml 的 version（如 1.26.2+36）
+# 1. 更新 pubspec.yaml 的 version（如 1.26.3+37）
 # 2. 同步 README.md 与 windows/runner/Runner.rc 中的版本号
-git add -A && git commit -m "发布 v1.26.2"
-git tag v1.26.2
+git add -A && git commit -m "发布 v1.26.3"
+git tag v1.26.3
 git push origin main
-git push origin v1.26.2
+git push origin v1.26.3
 ```
 
 > 如果新版 macOS runner 的 Xcode 与 Flutter 3.0.0 不兼容，可在 workflow 中调整 `FLUTTER_VERSION` 或固定 `macos-latest` 的运行器版本。
