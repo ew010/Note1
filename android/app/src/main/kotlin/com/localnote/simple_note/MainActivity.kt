@@ -2,19 +2,14 @@ package com.localnote.simple_note
 
 import android.content.ClipboardManager
 import android.content.Context
-import android.os.Bundle
-import android.view.WindowManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity: FlutterActivity() {
-  override fun onCreate(savedInstanceState: Bundle?) {
-    super.onCreate(savedInstanceState)
-    // 强制软键盘弹出时缩放窗口，避免部分 Android 9 机型沿用 adjustPan 遮住编辑区。
-    window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
-  }
-
+  // 软键盘模式由 AndroidManifest 的 android:windowSoftInputMode="adjustResize" 统一控制。
+  // 不要在 onCreate 里重复 setSoftInputMode：Android 9 及部分国产 ROM 上会与
+  // FlutterActivity 的窗口初始化冲突，导致输入法无法弹出或立即收起。
   override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
     super.configureFlutterEngine(flutterEngine)
     // pasteboard 插件未提供 Android 实现，这里补齐剪贴板图片读取，

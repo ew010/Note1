@@ -814,8 +814,13 @@ class _HomePageState extends State<HomePage> {
         ),
       );
     }
+    // 手机上软键盘弹出时收起外层 AppBar：笔记页已有自己的操作栏，
+    // 两层顶部导航叠加会白白吃掉 56px，把小屏正文压到只剩一两行。
+    final keyboardOpen = MediaQuery.of(context).viewInsets.bottom > 0;
     return Scaffold(
-      appBar: AppBar(
+      appBar: keyboardOpen
+          ? null
+          : AppBar(
         title: Text(selectedNoteId == null ? currentTitle : '编辑笔记'),
         leading: selectedNoteId == null
             ? null
@@ -909,15 +914,19 @@ class _HomePageState extends State<HomePage> {
         ],
       ),
       drawer: _buildSidebar(),
-      // 软键盘弹出时让 Scaffold 收缩 body，配合编辑器内光标跟随滚动。
+      // 软键盘弹出时由 Scaffold 统一扣除键盘高度，只扣一次；
+      // SafeArea 只负责状态栏与刘海，不再重复避让底部，避免手机正文区被压没。
       resizeToAvoidBottomInset: true,
       body: SafeArea(
+        bottom: false,
         child: selectedNoteId == null
             ? _buildNoteList()
             : Column(
                 children: [
-                  if (MediaQuery.of(context).viewInsets.bottom == 0)
-                    _buildNoteTabs(),
+                  Offstage(
+                    offstage: MediaQuery.of(context).viewInsets.bottom > 0,
+                    child: _buildNoteTabs(),
+                  ),
                   Expanded(child: _buildEditor(showBack: false)),
                 ],
               ),
@@ -2565,13 +2574,18 @@ class _NoteEditorState extends State<NoteEditor> {
             .map((folder) => folder.name)
             .firstOrNull ??
         '未归档';
-    // 软键盘弹出时收紧装饰区，把屏幕空间留给正文输入。
+    // 键盘弹出或屏幕较矮时，按手机真实可用高度收紧装饰区。
+    // 只改变间距与 Offstage，绝不卸载输入控件，避免焦点丢失导致键盘收起。
     final keyboardOpen = widget.keyboardOpen;
+    final compact = keyboardOpen || MediaQuery.of(context).size.height < 520;
+    final density = compact ? VisualDensity.compact : VisualDensity.standard;
 
     return Column(
       children: [
         Container(
-          padding: const EdgeInsets.fromLTRB(16, 10, 12, 10),
+          padding: compact
+              ? const EdgeInsets.fromLTRB(8, 2, 6, 2)
+              : const EdgeInsets.fromLTRB(16, 10, 12, 10),
           decoration: BoxDecoration(
             color: palette.surface,
             border: Border(bottom: BorderSide(color: palette.divider)),
@@ -2582,6 +2596,7 @@ class _NoteEditorState extends State<NoteEditor> {
                 IconButton(
                   tooltip: '返回列表',
                   onPressed: widget.onBack,
+                  visualDensity: density,
                   icon: const Icon(Icons.arrow_back),
                 ),
               DropdownButtonHideUnderline(
@@ -2610,6 +2625,7 @@ class _NoteEditorState extends State<NoteEditor> {
               IconButton(
                 tooltip: _isEditing ? '完成编辑' : '编辑',
                 onPressed: _toggleEditing,
+                visualDensity: density,
                 icon: Icon(
                   _isEditing ? Icons.check : Icons.edit_outlined,
                   color: _isEditing ? palette.primary : null,
@@ -2618,6 +2634,7 @@ class _NoteEditorState extends State<NoteEditor> {
               IconButton(
                 tooltip: '文档目录',
                 onPressed: _openOutline,
+                visualDensity: density,
                 icon: Icon(
                   _showOutline ? Icons.list_alt : Icons.list_alt_outlined,
                   color: _showOutline ? palette.primary : null,
@@ -2724,8 +2741,9 @@ class _NoteEditorState extends State<NoteEditor> {
               ],
             ),
           ),
-        if (!keyboardOpen)
-          Container(
+        Offstage(
+          offstage: keyboardOpen,
+          child: Container(
           width: double.infinity,
           color: _isEditing ? palette.successBanner : palette.infoBanner,
           padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 9),
@@ -2752,6 +2770,7 @@ class _NoteEditorState extends State<NoteEditor> {
               ),
             ],
           ),
+          ),
         ),
         Expanded(
           child: Row(
@@ -2762,7 +2781,7 @@ class _NoteEditorState extends State<NoteEditor> {
                   note.title,
                   folderName,
                   note.updatedAt,
-                  compact: keyboardOpen,
+                  compact: compact,
                 ),
               ),
               if (MediaQuery.of(context).size.width >= 1000 && _showOutline)
@@ -2777,8 +2796,9 @@ class _NoteEditorState extends State<NoteEditor> {
             ],
           ),
         ),
-        if (!keyboardOpen)
-          Container(
+        Offstage(
+          offstage: keyboardOpen,
+          child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 9),
           decoration: BoxDecoration(
             color: palette.surface,
@@ -2809,6 +2829,7 @@ class _NoteEditorState extends State<NoteEditor> {
                 style: TextStyle(fontSize: 12, color: palette.textMuted),
               ),
             ],
+          ),
           ),
         ),
       ],

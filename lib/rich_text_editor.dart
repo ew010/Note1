@@ -620,10 +620,8 @@ class RichTextEditorState extends State<RichTextEditor> {
     if (!_updating && _controller.text != _lastText) {
       _onChanged();
     }
-    if (mounted) {
-      setState(() {});
-      WidgetsBinding.instance.addPostFrameCallback((_) => _ensureCaretVisible());
-    }
+    // 输入过程中不要主动滚动：与 Android 输入法争抢滚动位置会导致光标跳动甚至键盘收起。
+    if (mounted) setState(() {});
   }
 
   void _onChanged() {
@@ -1076,32 +1074,45 @@ class RichTextEditorState extends State<RichTextEditor> {
           children: [
             if (!widget.readOnly) _buildToolbar(),
             Expanded(
-              child: SingleChildScrollView(
-                key: _scrollKey,
-                controller: _effectiveScrollController,
-                child: TextField(
-                  key: const Key('rich-canvas-field'),
-                  controller: _controller,
-                  focusNode: _focusNode,
-                  readOnly: widget.readOnly,
-                  maxLines: null,
-                  minLines: 3,
-                  keyboardType: TextInputType.multiline,
-                  style: TextStyle(
-                    fontSize: 16 * widget.scale,
-                    height: 1.75,
-                    color: palette.textBody,
-                  ),
-                  decoration: InputDecoration(
-                    hintText: widget.readOnly
-                        ? null
-                        : '开始输入正文，可设置字体颜色、插入或粘贴图片…',
-                    border: InputBorder.none,
-                    filled: false,
-                    contentPadding: const EdgeInsets.fromLTRB(24, 16, 24, 32),
-                  ),
-                  onChanged: (_) => _onChanged(),
-                ),
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  // 按当前真实可用高度决定输入区最小高度：小屏上键盘弹出后
+                  // 既能点空白聚焦，又不会因为固定 minLines 把正文撑出屏幕。
+                  final minFieldHeight = constraints.maxHeight.isFinite
+                      ? (constraints.maxHeight - 48).clamp(64.0, 240.0)
+                      : 120.0;
+                  return SingleChildScrollView(
+                    key: _scrollKey,
+                    controller: _effectiveScrollController,
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(minHeight: minFieldHeight),
+                      child: TextField(
+                        key: const Key('rich-canvas-field'),
+                        controller: _controller,
+                        focusNode: _focusNode,
+                        readOnly: widget.readOnly,
+                        maxLines: null,
+                        minLines: 1,
+                        keyboardType: TextInputType.multiline,
+                        style: TextStyle(
+                          fontSize: 16 * widget.scale,
+                          height: 1.75,
+                          color: palette.textBody,
+                        ),
+                        decoration: InputDecoration(
+                          hintText: widget.readOnly
+                              ? null
+                              : '开始输入正文，可设置字体颜色、插入或粘贴图片…',
+                          border: InputBorder.none,
+                          filled: false,
+                          contentPadding:
+                              const EdgeInsets.fromLTRB(24, 16, 24, 32),
+                        ),
+                        onChanged: (_) => _onChanged(),
+                      ),
+                    ),
+                  );
+                },
               ),
             ),
           ],

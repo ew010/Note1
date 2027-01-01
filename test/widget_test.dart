@@ -2538,6 +2538,65 @@ void main() {
 
       store.dispose();
     });
+
+    testWidgets('小屏手机键盘弹出与收起不卸载输入框，正文始终有可用空间',
+        (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final store = await loadTestStore();
+      final passwordService = await PasswordService.load();
+      store.createNote(format: NoteFormat.rich);
+      final binding = TestWidgetsFlutterBinding.ensureInitialized();
+      binding.window.physicalSizeTestValue = const Size(360, 640);
+      binding.window.devicePixelRatioTestValue = 1.0;
+      binding.window.viewInsetsTestValue = const _TestWindowPadding(bottom: 0);
+      addTearDown(() {
+        binding.window.clearPhysicalSizeTestValue();
+        binding.window.clearDevicePixelRatioTestValue();
+        binding.window.clearViewInsetsTestValue();
+      });
+      await tester.pumpWidget(
+        SimpleNoteApp(store: store, passwordService: passwordService),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('未命名笔记'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('编辑'));
+      await tester.pumpAndSettle();
+
+      final closedElement =
+          find.byKey(const Key('rich-canvas-field')).evaluate().single;
+      final closedRect =
+          tester.getRect(find.byKey(const Key('rich-canvas-field')));
+
+      // 模拟 Android 9 软键盘弹出：360x640 屏幕被扣去 300px 输入区。
+      binding.window.viewInsetsTestValue = const _TestWindowPadding(bottom: 300);
+      await tester.pump();
+      await tester.pumpAndSettle();
+
+      final openElement =
+          find.byKey(const Key('rich-canvas-field')).evaluate().single;
+      final openRect =
+          tester.getRect(find.byKey(const Key('rich-canvas-field')));
+      expect(openElement, same(closedElement));
+      expect(openRect.height, greaterThanOrEqualTo(120));
+      expect(openRect.bottom, lessThanOrEqualTo(640 - 300 + 1));
+      expect(
+        openRect.top,
+        greaterThanOrEqualTo(tester.getRect(find.byTooltip('完成编辑')).bottom),
+      );
+
+      // 收起键盘后仍是同一个输入框，不重建、不丢焦点。
+      binding.window.viewInsetsTestValue = const _TestWindowPadding(bottom: 0);
+      await tester.pump();
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const Key('rich-canvas-field')).evaluate().single,
+        same(closedElement),
+      );
+      expect(closedRect.height, greaterThanOrEqualTo(120));
+
+      store.dispose();
+    });
   });
 }
 
