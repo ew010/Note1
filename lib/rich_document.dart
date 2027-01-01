@@ -479,6 +479,14 @@ class RichDocument {
     return shifted.copyWith(lineFormats: formats).reconcilePrefixes();
   }
 
+  /// 在指定偏移插入纯文本，并保持样式、图片与行格式偏移同步。
+  RichDocument insertText(int at, String insertion) {
+    final insertAt = at.clamp(0, text.length);
+    final nextText =
+        text.substring(0, insertAt) + insertion + text.substring(insertAt);
+    return syncText(nextText);
+  }
+
   /// 在光标处插入一张内联图片，返回新文档与图片后的光标偏移。
   RichImageInsert insertImage(int at, String ref, [String alt = '图片']) {
     final insertAt = at.clamp(0, text.length);

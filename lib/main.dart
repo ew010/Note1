@@ -909,12 +909,15 @@ class _HomePageState extends State<HomePage> {
         ],
       ),
       drawer: _buildSidebar(),
+      // 软键盘弹出时让 Scaffold 收缩 body，配合编辑器内光标跟随滚动。
+      resizeToAvoidBottomInset: true,
       body: SafeArea(
         child: selectedNoteId == null
             ? _buildNoteList()
             : Column(
                 children: [
-                  _buildNoteTabs(),
+                  if (MediaQuery.of(context).viewInsets.bottom == 0)
+                    _buildNoteTabs(),
                   Expanded(child: _buildEditor(showBack: false)),
                 ],
               ),
@@ -1516,6 +1519,7 @@ class _HomePageState extends State<HomePage> {
           _activateTab(noteId);
         });
       },
+      keyboardOpen: MediaQuery.of(context).viewInsets.bottom > 0,
     );
   }
 
@@ -1610,6 +1614,7 @@ class NoteEditor extends StatefulWidget {
     required this.onDeleted,
     required this.onExport,
     required this.onOpenNote,
+    this.keyboardOpen = false,
   }) : super(key: key);
 
   final Note note;
@@ -1624,6 +1629,7 @@ class NoteEditor extends StatefulWidget {
   final VoidCallback onDeleted;
   final VoidCallback onExport;
   final ValueChanged<String> onOpenNote;
+  final bool keyboardOpen;
 
   @override
   State<NoteEditor> createState() => _NoteEditorState();
@@ -2314,8 +2320,9 @@ class _NoteEditorState extends State<NoteEditor> {
   Widget _buildTitleHeader(
     AppPalette palette,
     String folderName,
-    int updatedAt,
-  ) {
+    int updatedAt, {
+    bool compact = false,
+  }) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -2324,7 +2331,7 @@ class _NoteEditorState extends State<NoteEditor> {
           readOnly: !_isEditing,
           onChanged: (_) => _scheduleSave(),
           style: TextStyle(
-            fontSize: 28 * widget.fontScale,
+            fontSize: (compact ? 20 : 28) * widget.fontScale,
             fontWeight: FontWeight.w700,
             color: palette.textStrong,
           ),
@@ -2335,15 +2342,17 @@ class _NoteEditorState extends State<NoteEditor> {
             contentPadding: EdgeInsets.zero,
           ),
         ),
-        const SizedBox(height: 8),
-        Text(
-          '$folderName · 更新于 ${formatDate(updatedAt, includeTime: true)}',
-          style: TextStyle(
-            fontSize: 12,
-            color: palette.textMuted,
+        if (!compact) ...[
+          const SizedBox(height: 8),
+          Text(
+            '$folderName · 更新于 ${formatDate(updatedAt, includeTime: true)}',
+            style: TextStyle(
+              fontSize: 12,
+              color: palette.textMuted,
+            ),
           ),
-        ),
-        const SizedBox(height: 20),
+          const SizedBox(height: 20),
+        ],
       ],
     );
   }
@@ -2353,13 +2362,20 @@ class _NoteEditorState extends State<NoteEditor> {
     String folderName,
     int updatedAt, {
     required bool readOnly,
+    bool compact = false,
   }) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Container(
-          padding: const EdgeInsets.fromLTRB(24, 20, 24, 0),
-          child: _buildTitleHeader(palette, folderName, updatedAt),
+          padding:
+              EdgeInsets.fromLTRB(24, compact ? 6 : 20, 24, 0),
+          child: _buildTitleHeader(
+            palette,
+            folderName,
+            updatedAt,
+            compact: compact,
+          ),
         ),
         Expanded(
           child: RichTextEditor(
@@ -2373,6 +2389,7 @@ class _NoteEditorState extends State<NoteEditor> {
             onInsertImage: _insertImage,
             onImageError: (message) =>
                 _showEditorMessage(message, isError: true),
+            keyboardOpen: widget.keyboardOpen,
           ),
         ),
       ],
@@ -2382,14 +2399,16 @@ class _NoteEditorState extends State<NoteEditor> {
   Widget _buildEditorPane(
     AppPalette palette,
     String folderName,
-    int updatedAt,
-  ) {
+    int updatedAt, {
+    bool compact = false,
+  }) {
     if (_noteFormat == NoteFormat.rich) {
       return _buildRichEditorPane(
         palette,
         folderName,
         updatedAt,
         readOnly: false,
+        compact: compact,
       );
     }
     return _wrapWithShortcuts(
@@ -2411,7 +2430,12 @@ class _NoteEditorState extends State<NoteEditor> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  _buildTitleHeader(palette, folderName, updatedAt),
+                  _buildTitleHeader(
+                    palette,
+                    folderName,
+                    updatedAt,
+                    compact: compact,
+                  ),
                   TextField(
                     key: _contentFieldKey,
                     controller: contentController,
@@ -2506,8 +2530,9 @@ class _NoteEditorState extends State<NoteEditor> {
     AppPalette palette,
     String noteTitle,
     String folderName,
-    int updatedAt,
-  ) {
+    int updatedAt, {
+    bool compact = false,
+  }) {
     // 富文本格式使用 HTML 富文本编辑器渲染真实行内样式；Markdown 格式只读即所见即所得。
     if (_noteFormat == NoteFormat.rich) {
       return _buildRichEditorPane(
@@ -2515,6 +2540,7 @@ class _NoteEditorState extends State<NoteEditor> {
         folderName,
         updatedAt,
         readOnly: !_isEditing,
+        compact: compact,
       );
     }
     if (!_isEditing) {
@@ -2526,7 +2552,7 @@ class _NoteEditorState extends State<NoteEditor> {
         showHeader: true,
       );
     }
-    return _buildEditorPane(palette, folderName, updatedAt);
+    return _buildEditorPane(palette, folderName, updatedAt, compact: compact);
   }
 
   @override
@@ -2539,6 +2565,8 @@ class _NoteEditorState extends State<NoteEditor> {
             .map((folder) => folder.name)
             .firstOrNull ??
         '未归档';
+    // 软键盘弹出时收紧装饰区，把屏幕空间留给正文输入。
+    final keyboardOpen = widget.keyboardOpen;
 
     return Column(
       children: [
@@ -2696,7 +2724,8 @@ class _NoteEditorState extends State<NoteEditor> {
               ],
             ),
           ),
-        Container(
+        if (!keyboardOpen)
+          Container(
           width: double.infinity,
           color: _isEditing ? palette.successBanner : palette.infoBanner,
           padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 9),
@@ -2733,6 +2762,7 @@ class _NoteEditorState extends State<NoteEditor> {
                   note.title,
                   folderName,
                   note.updatedAt,
+                  compact: keyboardOpen,
                 ),
               ),
               if (MediaQuery.of(context).size.width >= 1000 && _showOutline)
@@ -2747,7 +2777,8 @@ class _NoteEditorState extends State<NoteEditor> {
             ],
           ),
         ),
-        Container(
+        if (!keyboardOpen)
+          Container(
           padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 9),
           decoration: BoxDecoration(
             color: palette.surface,

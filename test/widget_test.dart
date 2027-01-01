@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' as ui;
 import 'dart:typed_data';
 
 import 'package:archive/archive.dart' as archive;
@@ -2254,10 +2255,13 @@ void main() {
         contains('src="images/img_rich.png"'),
       );
       expect(find.byType(RichInlineImageView), findsOneWidget);
-      // 内联图片必须有界，且不能向上溢出遮挡工具栏。
+      // 内联图片必须清晰可读（宽度至少 160、高度至少 140），
+      // 同时有界且不向上溢出遮挡工具栏。
       final inlineRect = tester.getRect(find.byType(RichInlineImageView));
-      expect(inlineRect.width, lessThanOrEqualTo(RichInlineImageView.boxWidth));
-      expect(inlineRect.height, lessThanOrEqualTo(RichInlineImageView.boxHeight));
+      expect(inlineRect.width, greaterThanOrEqualTo(160));
+      expect(inlineRect.width, lessThanOrEqualTo(RichInlineImageView.maxBoxWidth));
+      expect(inlineRect.height, greaterThanOrEqualTo(140));
+      expect(inlineRect.height, lessThanOrEqualTo(RichInlineImageView.maxBoxHeight));
       final toolbarButtonRect =
           tester.getRect(find.byKey(const Key('insert-image-button')));
       expect(inlineRect.top, greaterThanOrEqualTo(toolbarButtonRect.bottom));
@@ -2501,7 +2505,56 @@ void main() {
         closeTo(28.8, 0.001),
       );
     });
+
+    testWidgets('安卓软键盘弹出时收紧装饰区并保持富文本输入区可见', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final store = await loadTestStore();
+      final passwordService = await PasswordService.load();
+      store.createNote(format: NoteFormat.rich);
+      final binding = TestWidgetsFlutterBinding.ensureInitialized();
+      binding.window.physicalSizeTestValue = const Size(400, 800);
+      binding.window.devicePixelRatioTestValue = 1.0;
+      binding.window.viewInsetsTestValue = const _TestWindowPadding(bottom: 300);
+      addTearDown(() {
+        binding.window.clearPhysicalSizeTestValue();
+        binding.window.clearDevicePixelRatioTestValue();
+        binding.window.clearViewInsetsTestValue();
+      });
+      await tester.pumpWidget(
+        SimpleNoteApp(store: store, passwordService: passwordService),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('未命名笔记'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('编辑'));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('note-tab-bar')), findsNothing);
+      expect(find.text('自动保存到本机'), findsNothing);
+      expect(find.textContaining('富文本格式（新建时选定）'), findsNothing);
+      final fieldRect = tester.getRect(find.byKey(const Key('rich-canvas-field')));
+      expect(fieldRect.height, greaterThan(80));
+      expect(fieldRect.bottom, lessThanOrEqualTo(800 - 300 + 1));
+
+      store.dispose();
+    });
   });
+}
+
+class _TestWindowPadding implements ui.WindowPadding {
+  const _TestWindowPadding({required this.bottom});
+
+  @override
+  final double bottom;
+
+  @override
+  double get top => 0.0;
+
+  @override
+  double get left => 0.0;
+
+  @override
+  double get right => 0.0;
 }
 
 const _sampleWechatHtml = '''

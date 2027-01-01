@@ -58,11 +58,11 @@ class RichCanvasStyle {
       );
 }
 
-/// 富文本正文流中的紧凑内联图片。
+/// 富文本正文流中的内联图片。
 ///
-/// RenderParagraph 给 WidgetSpan 子组件的高度约束是无界的，直接复用块级
-/// NoteImage（最高 560px）会让大图按 middle 对齐向上溢出，盖住上方工具栏。
-/// 这里统一限制为固定小尺寸，图片按 BoxFit.contain 完整显示且不裁切、不溢出。
+/// 图片按正文宽度自适应显示为清晰大图，配合 PlaceholderAlignment.top 让图片
+/// 从行顶向下撑开行高，绝不向上溢出遮挡工具栏；解码尺寸按缩略图上限控制，
+/// 兼顾清晰度与 Android 9 等低内存设备的性能。
 class RichInlineImageView extends StatelessWidget {
   const RichInlineImageView({
     Key? key,
@@ -72,8 +72,9 @@ class RichInlineImageView extends StatelessWidget {
     this.onRemove,
   }) : super(key: key);
 
-  static const double boxWidth = 112;
-  static const double boxHeight = 68;
+  static const double maxBoxWidth = 420;
+  static const double minBoxWidth = 160;
+  static const double maxBoxHeight = 280;
 
   final RichInlineImage image;
   final AppPalette palette;
@@ -82,12 +83,28 @@ class RichInlineImageView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final available = constraints.maxWidth.isFinite && constraints.maxWidth > 0
+            ? constraints.maxWidth
+            : 320.0;
+        final width = available.clamp(minBoxWidth, maxBoxWidth);
+        final height = (width * 0.68).clamp(140.0, maxBoxHeight);
+        // 解码尺寸比显示尺寸略高以兼顾清晰度，避免把原尺寸大图完整解码进内存。
+        final cacheWidth = (width * 2).round();
+        final cacheHeight = (height * 2).round();
+        return SizedBox(
+          width: width,
+          height: height,
+          child: _buildContent(cacheWidth, cacheHeight),
+        );
+      },
+    );
+  }
+
+  Widget _buildContent(int cacheWidth, int cacheHeight) {
     final src = image.ref.trim();
     final lower = src.toLowerCase();
-    // 内联图片只显示缩略图，按需限制解码尺寸，避免每次按键都把原尺寸大图
-    // 完整解码进内存（Android 9 等低内存设备上会造成明显卡顿与 GC 抖动）。
-    final cacheWidth = (boxWidth * 3).round();
-    final cacheHeight = (boxHeight * 3).round();
     Widget content;
     if (lower.startsWith('http://') || lower.startsWith('https://')) {
       content = Image.network(
@@ -123,41 +140,37 @@ class RichInlineImageView extends StatelessWidget {
             )
           : _broken();
     }
-    return SizedBox(
-      width: boxWidth,
-      height: boxHeight,
-      child: Stack(
-        clipBehavior: Clip.antiAlias,
-        children: [
-          Container(
-            decoration: BoxDecoration(
-              color: palette.surface,
-              border: Border.all(color: palette.divider),
-              borderRadius: BorderRadius.circular(6),
-            ),
-            clipBehavior: Clip.antiAlias,
-            child: Center(child: content),
+    return Stack(
+      clipBehavior: Clip.antiAlias,
+      children: [
+        Container(
+          decoration: BoxDecoration(
+            color: palette.surface,
+            border: Border.all(color: palette.divider),
+            borderRadius: BorderRadius.circular(8),
           ),
-          if (onRemove != null)
-            Positioned(
-              right: 2,
-              top: 2,
-              child: InkWell(
-                key: const Key('remove-inline-image'),
-                onTap: onRemove,
-                child: Container(
-                  width: 20,
-                  height: 20,
-                  decoration: BoxDecoration(
-                    color: Colors.black54,
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: const Icon(Icons.close, size: 13, color: Colors.white),
+          clipBehavior: Clip.antiAlias,
+          child: Center(child: content),
+        ),
+        if (onRemove != null)
+          Positioned(
+            right: 4,
+            top: 4,
+            child: InkWell(
+              key: const Key('remove-inline-image'),
+              onTap: onRemove,
+              child: Container(
+                width: 26,
+                height: 26,
+                decoration: BoxDecoration(
+                  color: Colors.black54,
+                  borderRadius: BorderRadius.circular(13),
                 ),
+                child: const Icon(Icons.close, size: 16, color: Colors.white),
               ),
             ),
-        ],
-      ),
+          ),
+      ],
     );
   }
 
@@ -336,8 +349,7 @@ class RichTextEditingController extends TextEditingController {
       final image = imageIndex[from];
       if (image != null && to == from + 1) {
         children.add(WidgetSpan(
-          alignment: PlaceholderAlignment.middle,
-          baseline: TextBaseline.alphabetic,
+          alignment: PlaceholderAlignment.top,
           child: _buildInlineImage(image),
         ));
         continue;
@@ -525,8 +537,10 @@ class RichTextEditor extends StatefulWidget {
     this.onInsertImage,
     this.onPasteImageBytes,
     this.onImageError,
+    this.keyboardOpen = false,
   }) : super(key: key);
 
+  final bool keyboardOpen;
   final String value;
   final ValueChanged<String> onChanged;
   final bool readOnly;
@@ -546,10 +560,14 @@ class RichTextEditorState extends State<RichTextEditor> {
   final RichTextEditingController _controller = RichTextEditingController();
   final FocusNode _focusNode = FocusNode();
   final GlobalKey _scrollKey = GlobalKey();
+  final ScrollController _innerScrollController = ScrollController();
   late String _source;
   String _lastText = '';
   bool _updating = false;
   late final void Function(int) _removeImageCallback = removeImageAt;
+
+  ScrollController get _effectiveScrollController =>
+      widget.scrollController ?? _innerScrollController;
 
   @override
   void initState() {
@@ -571,6 +589,9 @@ class RichTextEditorState extends State<RichTextEditor> {
       _lastText = doc.text;
       _controller.setDocument(doc);
     }
+    if (widget.keyboardOpen != oldWidget.keyboardOpen) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _ensureCaretVisible());
+    }
   }
 
   @override
@@ -578,6 +599,7 @@ class RichTextEditorState extends State<RichTextEditor> {
     _controller.removeListener(_onControllerChanged);
     _controller.dispose();
     _focusNode.dispose();
+    _innerScrollController.dispose();
     super.dispose();
   }
 
@@ -598,7 +620,10 @@ class RichTextEditorState extends State<RichTextEditor> {
     if (!_updating && _controller.text != _lastText) {
       _onChanged();
     }
-    if (mounted) setState(() {});
+    if (mounted) {
+      setState(() {});
+      WidgetsBinding.instance.addPostFrameCallback((_) => _ensureCaretVisible());
+    }
   }
 
   void _onChanged() {
@@ -680,15 +705,25 @@ class RichTextEditorState extends State<RichTextEditor> {
     _emitSource();
   }
 
-  /// 在当前光标处插入内联图片，返回插入数量。
+  /// 在当前光标处插入内联图片并自动独占一行，返回插入数量。
   int insertImages(List<String> references) {
     if (references.isEmpty || widget.readOnly) return 0;
     var doc = _controller.document;
     var cursor = _controller.selection.extentOffset.clamp(0, doc.text.length);
+    final lineStart = doc.lineStartOf(cursor);
+    if (cursor > lineStart &&
+        doc.text.substring(lineStart, cursor).trim().isNotEmpty) {
+      doc = doc.insertText(cursor, '\n');
+      cursor += 1;
+    }
     for (final ref in references) {
       final result = doc.insertImage(cursor, ref);
       doc = result.document;
       cursor = result.offset;
+      if (cursor < doc.text.length && doc.text.codeUnitAt(cursor) != 10) {
+        doc = doc.insertText(cursor, '\n');
+        cursor += 1;
+      }
     }
     _replaceDocument(doc);
     _controller.selection = TextSelection.collapsed(offset: cursor);
@@ -705,6 +740,45 @@ class RichTextEditorState extends State<RichTextEditor> {
     _replaceDocument(updated);
     _controller.selection = TextSelection.collapsed(offset: cursor);
     _emitSource();
+  }
+
+  /// 软键盘弹出或光标移动后，把光标滚动到可见区域，避免被键盘完全遮住。
+  void _ensureCaretVisible() {
+    if (!mounted) return;
+    final scrollContext = _scrollKey.currentContext;
+    if (scrollContext == null) return;
+    final scrollRender = scrollContext.findRenderObject();
+    if (scrollRender is! RenderBox || !scrollRender.hasSize) return;
+    RenderEditable? editable;
+    void visit(RenderObject object) {
+      if (editable != null) return;
+      if (object is RenderEditable) {
+        editable = object;
+        return;
+      }
+      object.visitChildren(visit);
+    }
+
+    visit(scrollRender);
+    final target = editable;
+    if (target == null) return;
+    final controller = _effectiveScrollController;
+    if (!controller.hasClients) return;
+    final offset =
+        _controller.selection.baseOffset.clamp(0, _controller.text.length);
+    final caretRect = target.getLocalRectForCaret(TextPosition(offset: offset));
+    final caretTop = target.localToGlobal(caretRect.topLeft).dy -
+        scrollRender.localToGlobal(Offset.zero).dy;
+    final caretBottom = caretTop + caretRect.height;
+    final visibleHeight = scrollRender.size.height;
+    const margin = 48.0;
+    if (caretTop >= margin && caretBottom <= visibleHeight - margin) return;
+    final desired = controller.offset + caretTop - visibleHeight * 0.35;
+    controller.animateTo(
+      desired.clamp(0.0, controller.position.maxScrollExtent),
+      duration: const Duration(milliseconds: 160),
+      curve: Curves.easeOut,
+    );
   }
 
   /// 按目录标题序号滚动到对应标题。
@@ -1004,14 +1078,14 @@ class RichTextEditorState extends State<RichTextEditor> {
             Expanded(
               child: SingleChildScrollView(
                 key: _scrollKey,
-                controller: widget.scrollController,
+                controller: _effectiveScrollController,
                 child: TextField(
                   key: const Key('rich-canvas-field'),
                   controller: _controller,
                   focusNode: _focusNode,
                   readOnly: widget.readOnly,
                   maxLines: null,
-                  minLines: 10,
+                  minLines: 3,
                   keyboardType: TextInputType.multiline,
                   style: TextStyle(
                     fontSize: 16 * widget.scale,
@@ -1024,9 +1098,7 @@ class RichTextEditorState extends State<RichTextEditor> {
                         : '开始输入正文，可设置字体颜色、插入或粘贴图片…',
                     border: InputBorder.none,
                     filled: false,
-                    // 顶部留出足够余量，容纳内联图片相对文本行 middle 对齐的少量上溢，
-                    // 避免遮挡上方富文本工具栏。
-                    contentPadding: const EdgeInsets.fromLTRB(24, 36, 24, 32),
+                    contentPadding: const EdgeInsets.fromLTRB(24, 16, 24, 32),
                   ),
                   onChanged: (_) => _onChanged(),
                 ),
