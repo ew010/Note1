@@ -94,6 +94,29 @@ jobs:
           (Get-Content pubspec.yaml) -replace 'path: 1\.8\.1', 'path: 1.8.2' | Set-Content pubspec.yaml
           Remove-Item pubspec.lock -ErrorAction SilentlyContinue
 
+      - name: Force Visual Studio 2022 for Flutter 3.7.12
+        shell: bash
+        run: |
+          # windows-latest 仅安装 VS 2022 (17.x)，但 Flutter 3.7 的 vswhere 回退逻辑
+          # 仍可能选中 16 2019 生成器导致 CMake 找不到实例。仅在 CI 临时工作区
+          # 限制最低版本为 17 并强制生成器为 Visual Studio 17 2022。
+          VS_FILE="$FLUTTER_ROOT/packages/flutter_tools/lib/src/windows/visual_studio.dart"
+          python - "$VS_FILE" <<'PY'
+          import sys
+          path = sys.argv[1]
+          with open(path, encoding='utf-8') as f:
+              src = f.read()
+          src = src.replace('_minimumSupportedVersion = 16;', '_minimumSupportedVersion = 17;')
+          src = src.replace("return 'Visual Studio 16 2019';", "return 'Visual Studio 17 2022';")
+          src = src.replace(
+              "additionalArguments: <String>[_vswherePrereleaseArgument, '-all']",
+              "additionalArguments: <String>[_vswherePrereleaseArgument, '-all', _vswhereMinVersionArgument, '17']",
+          )
+          with open(path, 'w', encoding='utf-8') as f:
+              f.write(src)
+          PY
+          rm -f "$FLUTTER_ROOT/bin/cache/flutter_tools.stamp" "$FLUTTER_ROOT/bin/cache/flutter_tools.snapshot"
+
       - name: Build Windows release
         run: |
           flutter pub get
