@@ -1,11 +1,8 @@
 # Ruby 3.2+ 移除了 File.exists?，而 Flutter 3.0 的 podhelper.rb 仍会调用它。
-# 在加载 podhelper 前补齐兼容方法，使新版 macOS runner 可以正常执行 pod install。
-unless File.respond_to?(:exists?)
-  class File
-    def self.exists?(path)
-      File.exist?(path)
-    end
-  end
+# 在加载 podhelper 前给顶层 ::File 补齐兼容方法；使用 define_singleton_method
+# 避免在 Podfile DSL 的 instance_eval 作用域中误创建 Pod::Podfile::File 常量。
+unless ::File.respond_to?(:exists?)
+  ::File.define_singleton_method(:exists?) { |path| ::File.exist?(path) }
 end
 
 platform :osx, '10.11'

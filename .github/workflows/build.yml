@@ -86,6 +86,14 @@ jobs:
           channel: stable
           cache: true
 
+      - name: Adapt dependencies for Flutter 3.7.12
+        shell: pwsh
+        run: |
+          # Flutter 3.7 的 flutter_test 要求 path 1.8.2，Flutter 3.0 要求 1.8.1。
+          # 仅在 CI 工作区临时放宽约束并重新解析，不改动仓库中的 pubspec.yaml / pubspec.lock。
+          (Get-Content pubspec.yaml) -replace 'path: 1\.8\.1', 'path: 1.8.2' | Set-Content pubspec.yaml
+          Remove-Item pubspec.lock -ErrorAction SilentlyContinue
+
       - name: Build Windows release
         run: |
           flutter pub get

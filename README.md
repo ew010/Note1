@@ -330,8 +330,8 @@ bash macos/build_macos.sh
 
 CI 兼容性处理：
 
-- **Windows**：`windows-latest` 仅预装 Visual Studio 2022，而 Flutter 3.0 的桌面构建只识别 VS 2019，因此 Windows 任务使用支持 VS 2022 的 Flutter 3.7.12（Dart 2.19，与项目代码兼容）。
-- **macOS**：Flutter 3.0 生成的 `macos/Podfile` 与 `podhelper.rb` 使用了 Ruby 3.2 已移除的 `File.exists?`；Podfile 顶部已加入兼容方法，适配新版 macOS runner 的 Ruby 3.4 / CocoaPods 1.17。
+- **Windows**：`windows-latest` 仅预装 Visual Studio 2022，而 Flutter 3.0 的桌面构建只识别 VS 2019，因此 Windows 任务使用支持 VS 2022 的 Flutter 3.7.12（Dart 2.19，与项目代码兼容）；同时因 Flutter 3.7 的 `flutter_test` 要求 `path 1.8.2`（Flutter 3.0 要求 `1.8.1`），CI 在构建前仅于临时工作区调整该依赖并重新解析，不改动仓库中的 `pubspec.yaml` / `pubspec.lock`。
+- **macOS**：Flutter 3.0 生成的 `macos/Podfile` 与 `podhelper.rb` 使用了 Ruby 3.2 已移除的 `File.exists?`；Podfile 顶部已通过 `::File.define_singleton_method` 补齐兼容方法，适配新版 macOS runner 的 Ruby 3.4 / CocoaPods 1.17。
 
 | 触发条件 | 执行内容 |
 | --- | --- |
