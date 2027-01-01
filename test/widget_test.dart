@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqlite3/sqlite3.dart';
 import 'package:simple_note/document_outline.dart';
 import 'package:simple_note/export_service.dart';
 import 'package:simple_note/font_scale.dart';
@@ -17,7 +18,9 @@ import 'package:simple_note/markdown_format.dart';
 import 'package:simple_note/markdown_import.dart';
 import 'package:simple_note/markdown_preview.dart';
 import 'package:simple_note/models.dart';
+import 'package:simple_note/note_format.dart';
 import 'package:simple_note/note_images.dart';
+import 'package:simple_note/rich_text_editor.dart';
 import 'package:simple_note/security.dart';
 import 'package:simple_note/storage.dart';
 import 'package:simple_note/theme.dart';
@@ -214,7 +217,7 @@ void main() {
     await tester.tap(find.text('欢迎使用简记'));
     await tester.pumpAndSettle();
     expect(find.byTooltip('编辑'), findsOneWidget);
-    expect(find.textContaining('只读 · 所见即所得'), findsOneWidget);
+    expect(find.textContaining('只读 · Markdown格式'), findsOneWidget);
     expect(find.byTooltip('切换 Markdown 源码'), findsNothing);
     expect(find.byTooltip('切换所见即所得'), findsNothing);
     expect(find.byType(TextField), findsNothing);
@@ -1314,7 +1317,7 @@ void main() {
     expect(legacy.hasImages, isFalse);
   });
 
-  testWidgets('编辑模式提供插入图片按钮，只读预览可渲染本地图片', (tester) async {
+  testWidgets('Markdown 模式不可插入图片，富文本模式可插入并预览本地图片', (tester) async {
     final directory =
         Directory.systemTemp.createTempSync('simple_note_widget_img_');
     addTearDown(() {
@@ -1350,6 +1353,15 @@ void main() {
 
     await tester.tap(find.byTooltip('编辑'));
     await tester.pumpAndSettle();
+    expect(find.byKey(const Key('insert-image-button')), findsNothing);
+    expect(find.byTooltip('插入图片'), findsNothing);
+    expect(find.textContaining('不支持插入图片'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('更多操作'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('切换为富文本格式'));
+    await tester.pumpAndSettle();
+    expect(store.noteById(note.id)?.format, NoteFormat.rich);
     expect(find.byKey(const Key('insert-image-button')), findsOneWidget);
     expect(find.byTooltip('插入图片'), findsOneWidget);
 
@@ -1578,6 +1590,202 @@ void main() {
           ),
         ),
       );
+    });
+  });
+
+  group('Markdown 与富文本双模式', () {
+    test('笔记格式在备份与 SQLite 中持久化且兼容旧数据', () async {
+      SharedPreferences.setMockInitialValues({});
+      expect(NoteFormatX.fromStorage(null), NoteFormat.markdown);
+      expect(NoteFormatX.fromStorage('rich'), NoteFormat.rich);
+      expect(NoteFormat.markdown.supportsImages, isFalse);
+      expect(NoteFormat.rich.supportsImages, isTrue);
+
+      final rich = Note(title: '富文本', content: '正文', format: NoteFormat.rich);
+      final restored = Note.fromJson(
+        Map<String, dynamic>.from(jsonDecode(jsonEncode(rich.toJson()))),
+      );
+      expect(restored.format, NoteFormat.rich);
+
+      final legacyJson = Map<String, dynamic>.from(rich.toJson())
+        ..remove('format');
+      expect(Note.fromJson(legacyJson).format, NoteFormat.markdown);
+
+      final store = await loadTestStore();
+      addTearDown(store.dispose);
+      final note = store.createNote(format: NoteFormat.rich);
+      expect(store.noteById(note.id)?.format, NoteFormat.rich);
+      expect(
+        store.noteMetas().firstWhere((item) => item.id == note.id).format,
+        NoteFormat.rich,
+      );
+
+      final importedDb = NoteDatabase.fromJson(
+        Map<String, dynamic>.from(jsonDecode(store.exportJson())),
+      );
+      expect(
+        importedDb.notes.firstWhere((item) => item.id == note.id).format,
+        NoteFormat.rich,
+      );
+
+      store.setFormat(note.id, NoteFormat.markdown);
+      final reopened = await loadTestStore();
+      addTearDown(reopened.dispose);
+      expect(reopened.noteById(note.id)?.format, NoteFormat.markdown);
+    });
+
+    test('旧版 SQLite 数据库自动补齐 format 列', () async {
+      SharedPreferences.setMockInitialValues({});
+      final legacyPath =
+          '${Directory.systemTemp.path}/simple_note_legacy_format_${dbCounter++}.sqlite';
+      addTearDown(() {
+        for (final suffix in ['', '-wal', '-shm']) {
+          try {
+            File('$legacyPath$suffix').deleteSync();
+          } catch (_) {}
+        }
+      });
+      final db = sqlite3.open(legacyPath);
+      db.execute('CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+      db.execute(
+          'CREATE TABLE folders (id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at INTEGER NOT NULL)');
+      db.execute('''
+        CREATE TABLE notes (
+          id TEXT PRIMARY KEY, title TEXT NOT NULL, content TEXT NOT NULL,
+          folder_id TEXT, is_read_only INTEGER NOT NULL DEFAULT 1,
+          is_locked INTEGER NOT NULL DEFAULT 0,
+          created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+        )
+      ''');
+      db.execute('INSERT INTO meta(key, value) VALUES (?, ?)', [
+        'legacy_migrated',
+        '1',
+      ]);
+      db.execute(
+        '''
+        INSERT INTO notes(id, title, content, folder_id, is_read_only, is_locked, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ''',
+        ['old-1', '旧笔记', '内容', null, 1, 0, 100, 100],
+      );
+      db.dispose();
+
+      final store = await NoteStore.load(databasePath: legacyPath);
+      addTearDown(store.dispose);
+      expect(store.noteById('old-1')?.format, NoteFormat.markdown);
+      store.setFormat('old-1', NoteFormat.rich);
+      expect(store.noteById('old-1')?.format, NoteFormat.rich);
+    });
+
+    test('富文本块解析、序列化与图片插入保持原文', () {
+      const source =
+          '# 标题\n\n第一个段落\n\n- 项目一\n- 项目二\n\n> 引用内容\n\n---\n\n```\n# 不是标题\n```\n\n![配图](images/img_a.png)';
+      final blocks = parseRichBlocks(source);
+      expect(
+        blocks.map((block) => block.kind).toList(),
+        [
+          RichBlockKind.heading1,
+          RichBlockKind.paragraph,
+          RichBlockKind.bullet,
+          RichBlockKind.bullet,
+          RichBlockKind.quote,
+          RichBlockKind.divider,
+          RichBlockKind.code,
+          RichBlockKind.image,
+        ],
+      );
+      expect(serializeRichBlocks(source, blocks), source);
+
+      final edited = blocks[1].copyWith(text: '修改后的段落');
+      final next = serializeRichBlocks(source, [
+        ...blocks.sublist(0, 1),
+        edited,
+        ...blocks.sublist(2),
+      ]);
+      expect(next, contains('修改后的段落'));
+      expect(next, isNot(contains('第一个段落')));
+      expect(next, contains('# 不是标题'));
+      expect(next, contains('![配图](images/img_a.png)'));
+
+      final inserted = insertImageBlocks(next, 0, ['images/img_b.png']);
+      expect(inserted.source, contains('![图片](images/img_b.png)'));
+      final reparsed = parseRichBlocks(inserted.source);
+      expect(reparsed[0].kind, RichBlockKind.image);
+      expect(reparsed[0].text, 'images/img_b.png');
+      expect(inserted.firstImageIndex, 0);
+    });
+
+    testWidgets('富文本模式支持块级所见即所得编辑、插入与删除图片',
+        (tester) async {
+      final directory =
+          Directory.systemTemp.createTempSync('simple_note_rich_');
+      addTearDown(() {
+        NoteImageStore.configureForTesting(null);
+        if (directory.existsSync()) directory.deleteSync(recursive: true);
+      });
+      NoteImageStore.configureForTesting(directory.path);
+
+      SharedPreferences.setMockInitialValues({});
+      final store = await loadTestStore();
+      final passwordService = await PasswordService.load();
+      final note = store.createNote(format: NoteFormat.rich);
+      store.updateNote(
+        note,
+        title: '富文本笔记',
+        content: '# 章节标题\n\n正文段落\n\n- 列表项',
+      );
+      await tester.pumpWidget(
+        SimpleNoteApp(store: store, passwordService: passwordService),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('富文本笔记'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('只读 · 富文本格式'), findsOneWidget);
+
+      await tester.tap(find.byTooltip('编辑'));
+      await tester.pumpAndSettle();
+      expect(find.byType(RichTextEditor), findsOneWidget);
+      expect(find.byKey(const Key('insert-image-button')), findsOneWidget);
+      final headingStyle = tester
+          .widget<TextField>(find.byKey(const Key('rich-block-0')))
+          .style;
+      final bodyStyle =
+          tester.widget<TextField>(find.byKey(const Key('rich-block-1'))).style;
+      expect(headingStyle?.fontSize, greaterThan(bodyStyle!.fontSize!));
+
+      await tester.enterText(
+        find.byKey(const Key('rich-block-1')),
+        '新的正文内容',
+      );
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pumpAndSettle();
+      expect(store.noteById(note.id)?.content, contains('新的正文内容'));
+      expect(store.noteById(note.id)?.content, contains('# 章节标题'));
+
+      final richState =
+          tester.state<RichTextEditorState>(find.byType(RichTextEditor));
+      richState.insertImages(['images/img_rich.png']);
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pumpAndSettle();
+      expect(
+        store.noteById(note.id)?.content,
+        contains('![图片](images/img_rich.png)'),
+      );
+      expect(find.byType(NoteImage), findsOneWidget);
+
+      await tester.tap(find.text('删除图片'));
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pumpAndSettle();
+      expect(store.noteById(note.id)?.content, isNot(contains('img_rich.png')));
+
+      await tester.tap(find.byTooltip('更多操作'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('切换为 Markdown 格式'));
+      await tester.pumpAndSettle();
+      expect(store.noteById(note.id)?.format, NoteFormat.markdown);
+      expect(find.byKey(const Key('insert-image-button')), findsNothing);
+
+      store.dispose();
     });
   });
 }

@@ -1,5 +1,7 @@
 import 'package:uuid/uuid.dart';
 
+import 'note_format.dart';
+
 const _uuid = Uuid();
 
 String newId() => _uuid.v4();
@@ -47,6 +49,7 @@ class Note {
     this.folderId,
     this.isReadOnly = true,
     this.isLocked = false,
+    this.format = NoteFormat.markdown,
     int? createdAt,
     int? updatedAt,
   })  : id = id ?? newId(),
@@ -59,6 +62,7 @@ class Note {
   String? folderId;
   bool isReadOnly;
   bool isLocked;
+  NoteFormat format;
   final int createdAt;
   int updatedAt;
 
@@ -69,6 +73,7 @@ class Note {
     bool clearFolder = false,
     bool? isReadOnly,
     bool? isLocked,
+    NoteFormat? format,
     int? updatedAt,
   }) {
     return Note(
@@ -78,6 +83,7 @@ class Note {
       folderId: clearFolder ? null : (folderId ?? this.folderId),
       isReadOnly: isReadOnly ?? this.isReadOnly,
       isLocked: isLocked ?? this.isLocked,
+      format: format ?? this.format,
       createdAt: createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
     );
@@ -90,6 +96,7 @@ class Note {
         'folderId': folderId,
         'isReadOnly': isReadOnly,
         'isLocked': isLocked,
+        'format': format.storageValue,
         'createdAt': createdAt,
         'updatedAt': updatedAt,
       };
@@ -103,6 +110,7 @@ class Note {
       isReadOnly:
           json['isReadOnly'] == null ? true : json['isReadOnly'] == true,
       isLocked: json['isLocked'] == true,
+      format: NoteFormatX.fromStorage(json['format']?.toString()),
       createdAt: (json['createdAt'] as num?)?.toInt(),
       updatedAt: (json['updatedAt'] as num?)?.toInt(),
     );
@@ -118,7 +126,7 @@ class NoteDatabase {
   List<Note> notes;
 
   Map<String, dynamic> toJson() => {
-        'schemaVersion': 2,
+        'schemaVersion': 3,
         'exportedAt': DateTime.now().toIso8601String(),
         'folders': folders.map((item) => item.toJson()).toList(),
         'notes': notes.map((item) => item.toJson()).toList(),

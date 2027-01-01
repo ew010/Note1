@@ -10,6 +10,7 @@ import 'package:sqlite3/sqlite3.dart';
 
 import 'markdown_import.dart';
 import 'models.dart';
+import 'note_format.dart';
 import 'note_images.dart';
 
 /// 列表与文件夹统计使用的轻量笔记元信息，不包含正文全文。
@@ -23,6 +24,7 @@ class NoteMeta {
     required this.folderId,
     required this.isReadOnly,
     required this.isLocked,
+    required this.format,
     required this.createdAt,
     required this.updatedAt,
     required this.preview,
@@ -33,6 +35,7 @@ class NoteMeta {
   final String? folderId;
   final bool isReadOnly;
   final bool isLocked;
+  final NoteFormat format;
   final int createdAt;
   final int updatedAt;
   final String preview;
@@ -72,6 +75,7 @@ class NoteStore extends ChangeNotifier {
     final db = sqlite3.open(path);
     db.execute('PRAGMA journal_mode = WAL');
     _createSchema(db);
+    _ensureFormatColumn(db);
     final store = NoteStore._(await SharedPreferences.getInstance(), db);
     store._migrateLegacy();
     store._reloadFolders();
@@ -101,6 +105,7 @@ class NoteStore extends ChangeNotifier {
         folder_id TEXT,
         is_read_only INTEGER NOT NULL DEFAULT 1,
         is_locked INTEGER NOT NULL DEFAULT 0,
+        format TEXT NOT NULL DEFAULT 'markdown',
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
       )
@@ -110,6 +115,18 @@ class NoteStore extends ChangeNotifier {
     db.execute(
         'CREATE INDEX IF NOT EXISTS idx_notes_folder_updated ON notes(folder_id, updated_at DESC)');
     db.execute('CREATE INDEX IF NOT EXISTS idx_notes_title ON notes(title)');
+  }
+
+  /// 为升级前创建的数据库补齐 format 列，旧笔记一律按 Markdown 处理。
+  static void _ensureFormatColumn(Database db) {
+    final columns = db.select('PRAGMA table_info(notes)');
+    final hasFormat = columns.any(
+      (row) => row['name']?.toString() == 'format',
+    );
+    if (!hasFormat) {
+      db.execute(
+          "ALTER TABLE notes ADD COLUMN format TEXT NOT NULL DEFAULT 'markdown'");
+    }
   }
 
   /// 将旧版 SharedPreferences JSON 一次性迁移到 SQLite。
@@ -179,8 +196,8 @@ class NoteStore extends ChangeNotifier {
     _db.execute(
       '''
       INSERT OR REPLACE INTO notes(
-        id, title, content, folder_id, is_read_only, is_locked, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        id, title, content, folder_id, is_read_only, is_locked, format, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       ''',
       [
         note.id,
@@ -189,6 +206,7 @@ class NoteStore extends ChangeNotifier {
         note.folderId,
         note.isReadOnly ? 1 : 0,
         note.isLocked ? 1 : 0,
+        note.format.storageValue,
         note.createdAt,
         note.updatedAt,
       ],
@@ -202,6 +220,7 @@ class NoteStore extends ChangeNotifier {
         folderId: row['folder_id']?.toString(),
         isReadOnly: (row['is_read_only'] as int?) != 0,
         isLocked: (row['is_locked'] as int?) == 1,
+        format: NoteFormatX.fromStorage(row['format']?.toString()),
         createdAt: (row['created_at'] as int?) ?? 0,
         updatedAt: (row['updated_at'] as int?) ?? 0,
       );
@@ -212,6 +231,7 @@ class NoteStore extends ChangeNotifier {
         folderId: row['folder_id']?.toString(),
         isReadOnly: (row['is_read_only'] as int?) != 0,
         isLocked: (row['is_locked'] as int?) == 1,
+        format: NoteFormatX.fromStorage(row['format']?.toString()),
         createdAt: (row['created_at'] as int?) ?? 0,
         updatedAt: (row['updated_at'] as int?) ?? 0,
         preview: row['preview']?.toString() ?? '',
@@ -230,7 +250,7 @@ class NoteStore extends ChangeNotifier {
 
   void _reloadMetas() {
     final rows = _db.select('''
-      SELECT id, title, folder_id, is_read_only, is_locked, created_at, updated_at,
+      SELECT id, title, folder_id, is_read_only, is_locked, format, created_at, updated_at,
              substr(ltrim(content), 1, $previewChars) AS preview
       FROM notes
       ORDER BY updated_at DESC
@@ -240,7 +260,7 @@ class NoteStore extends ChangeNotifier {
 
   void _refreshMeta(String id) {
     final rows = _db.select('''
-      SELECT id, title, folder_id, is_read_only, is_locked, created_at, updated_at,
+      SELECT id, title, folder_id, is_read_only, is_locked, format, created_at, updated_at,
              substr(ltrim(content), 1, $previewChars) AS preview
       FROM notes WHERE id = ?
     ''', [id]);
@@ -343,8 +363,8 @@ class NoteStore extends ChangeNotifier {
     _changed();
   }
 
-  Note createNote({String? folderId}) {
-    final note = Note(title: '未命名笔记', folderId: folderId);
+  Note createNote({String? folderId, NoteFormat format = NoteFormat.markdown}) {
+    final note = Note(title: '未命名笔记', folderId: folderId, format: format);
     _insertNote(note);
     _refreshMeta(note.id);
     _metas.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
@@ -387,6 +407,16 @@ class NoteStore extends ChangeNotifier {
     _db.execute(
       'UPDATE notes SET is_locked = ? WHERE id = ?',
       [value ? 1 : 0, noteId],
+    );
+    _refreshMeta(noteId);
+    _changed();
+  }
+
+  void setFormat(String noteId, NoteFormat format) {
+    if (_closed) return;
+    _db.execute(
+      'UPDATE notes SET format = ? WHERE id = ?',
+      [format.storageValue, noteId],
     );
     _refreshMeta(noteId);
     _changed();
@@ -476,6 +506,7 @@ class NoteStore extends ChangeNotifier {
             folderId: folderIdMap[note.folderId],
             isReadOnly: note.isReadOnly,
             isLocked: note.isLocked,
+            format: note.format,
             createdAt: note.createdAt,
             updatedAt: note.updatedAt,
           ));

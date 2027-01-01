@@ -1,8 +1,9 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+
+export 'markdown_format.dart' show MarkdownFormatIntent, shortcutLabel;
 
 import 'document_outline.dart';
 import 'export_service.dart';
@@ -12,7 +13,9 @@ import 'markdown_format.dart';
 import 'markdown_import.dart';
 import 'markdown_preview.dart';
 import 'models.dart';
+import 'note_format.dart';
 import 'note_images.dart';
+import 'rich_text_editor.dart';
 import 'security.dart';
 import 'storage.dart';
 import 'theme.dart';
@@ -22,20 +25,6 @@ import 'wechat_import_dialog.dart';
 
 const allNotesKey = '__all_notes__';
 const unfiledNotesKey = '__unfiled_notes__';
-
-/// 在 macOS 上把快捷键提示中的 Ctrl 显示为 ⌘。
-String shortcutLabel(String label) {
-  if (defaultTargetPlatform == TargetPlatform.macOS) {
-    return label.replaceFirst('Ctrl', '⌘');
-  }
-  return label;
-}
-
-class MarkdownFormatIntent extends Intent {
-  const MarkdownFormatIntent(this.format);
-
-  final MarkdownFormat format;
-}
 
 class _MarkdownFormatAction extends Action<MarkdownFormatIntent> {
   _MarkdownFormatAction(this.onFormat);
@@ -1560,6 +1549,8 @@ class _NoteEditorState extends State<NoteEditor> {
   final GlobalKey _contentFieldKey = GlobalKey();
   final GlobalKey<MarkdownPreviewState> _previewKey =
       GlobalKey<MarkdownPreviewState>();
+  final GlobalKey<RichTextEditorState> _richEditorKey =
+      GlobalKey<RichTextEditorState>();
   final List<GlobalKey> _previewHeadingKeys = <GlobalKey>[];
   bool _isEditing = false;
   bool _showOutline = false;
@@ -1675,9 +1666,36 @@ class _NoteEditorState extends State<NoteEditor> {
     }
   }
 
+  NoteFormat get _noteFormat =>
+      (widget.store.noteById(widget.note.id) ?? widget.note).format;
+
   void _applyFormat(MarkdownFormat format) {
     if (!_isEditing) return;
+    if (_noteFormat == NoteFormat.rich) {
+      _richEditorKey.currentState?.applyFormat(format);
+      return;
+    }
     applyMarkdownFormat(contentController, format);
+  }
+
+  void _toggleFormat() {
+    final note = widget.store.noteById(widget.note.id) ?? widget.note;
+    final next =
+        note.format == NoteFormat.rich ? NoteFormat.markdown : NoteFormat.rich;
+    _flushSave();
+    widget.store.setFormat(note.id, next);
+    setState(() {});
+    _showEditorMessage(
+      next == NoteFormat.rich
+          ? '已切换为富文本格式，可以插入图片'
+          : '已切换为 Markdown 格式，仅富文本模式可插入图片',
+    );
+  }
+
+  void _onRichTextChanged(String value) {
+    if (contentController.text == value) return;
+    contentController.text = value;
+    _scheduleSave();
   }
 
   void _showEditorMessage(String message, {bool isError = false}) {
@@ -1693,6 +1711,11 @@ class _NoteEditorState extends State<NoteEditor> {
 
   Future<void> _insertImage() async {
     if (!_isEditing) return;
+    if (!_noteFormat.supportsImages) {
+      _showEditorMessage('仅富文本格式支持插入图片，请先切换为富文本格式',
+          isError: true);
+      return;
+    }
     try {
       final picked = await NoteImageStore.pickImages();
       if (!mounted) return;
@@ -1705,16 +1728,22 @@ class _NoteEditorState extends State<NoteEditor> {
         }
         return;
       }
-      final snippet = insertNoteImages(contentController, picked.references);
-      if (snippet.isEmpty) return;
-      final latest = widget.store.noteById(widget.note.id) ?? widget.note;
-      widget.store.updateNote(
-        latest,
-        title: titleController.text,
-        content: contentController.text,
-      );
-      if (_isEditing) {
-        contentFocusNode.requestFocus();
+      final richState = _richEditorKey.currentState;
+      if (richState != null) {
+        if (richState.insertImages(picked.references) == 0) return;
+        _flushSave();
+      } else {
+        final snippet = insertNoteImages(contentController, picked.references);
+        if (snippet.isEmpty) return;
+        final latest = widget.store.noteById(widget.note.id) ?? widget.note;
+        widget.store.updateNote(
+          latest,
+          title: titleController.text,
+          content: contentController.text,
+        );
+        if (_isEditing) {
+          contentFocusNode.requestFocus();
+        }
       }
       final skipped = picked.skipped.isEmpty
           ? ''
@@ -1840,7 +1869,13 @@ class _NoteEditorState extends State<NoteEditor> {
       return;
     }
 
-    // 编辑模式：按源码文本的字符位置滚动到对应标题。
+    // 富文本编辑模式：按块定位到对应标题。
+    if (_noteFormat == NoteFormat.rich) {
+      _richEditorKey.currentState?.scrollToHeading(index);
+      return;
+    }
+
+    // Markdown 源码编辑模式：按源码文本的字符位置滚动到对应标题。
     final scrollContext = _scrollViewportKey.currentContext;
     final contentContext = _contentFieldKey.currentContext;
     final scrollBox = scrollContext?.findRenderObject() as RenderBox?;
@@ -2143,14 +2178,6 @@ class _NoteEditorState extends State<NoteEditor> {
               MarkdownFormat.inlineCode, palette),
           _formatButton(shortcutLabel('链接 Ctrl+K'), Icons.link,
               MarkdownFormat.link, palette),
-          IconButton(
-            key: const Key('insert-image-button'),
-            tooltip: '插入图片',
-            onPressed: _insertImage,
-            icon: Icon(Icons.image_outlined,
-                size: 19, color: palette.textSecondary),
-            visualDensity: VisualDensity.compact,
-          ),
           _formatButton(shortcutLabel('一级标题 Ctrl+Shift+H'), Icons.title,
               MarkdownFormat.heading1, palette),
           _formatButton(shortcutLabel('二级标题 Ctrl+Alt+2'), Icons.format_size,
@@ -2183,11 +2210,85 @@ class _NoteEditorState extends State<NoteEditor> {
     );
   }
 
+  Widget _buildTitleHeader(
+    AppPalette palette,
+    String folderName,
+    int updatedAt,
+  ) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        TextField(
+          controller: titleController,
+          readOnly: !_isEditing,
+          onChanged: (_) => _scheduleSave(),
+          style: TextStyle(
+            fontSize: 28 * widget.fontScale,
+            fontWeight: FontWeight.w700,
+            color: palette.textStrong,
+          ),
+          decoration: const InputDecoration(
+            hintText: '笔记标题',
+            border: InputBorder.none,
+            filled: false,
+            contentPadding: EdgeInsets.zero,
+          ),
+        ),
+        const SizedBox(height: 8),
+        Text(
+          '$folderName · 更新于 ${formatDate(updatedAt, includeTime: true)}',
+          style: TextStyle(
+            fontSize: 12,
+            color: palette.textMuted,
+          ),
+        ),
+        const SizedBox(height: 20),
+      ],
+    );
+  }
+
+  Widget _buildRichEditorPane(
+    AppPalette palette,
+    String folderName,
+    int updatedAt,
+  ) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Container(
+          padding: const EdgeInsets.fromLTRB(24, 20, 24, 0),
+          child: _buildTitleHeader(palette, folderName, updatedAt),
+        ),
+        Expanded(
+          child: RichTextEditor(
+            key: _richEditorKey,
+            value: contentController.text,
+            onChanged: _onRichTextChanged,
+            scale: widget.fontScale,
+            palette: palette,
+            imageDirectory: NoteImageStore.baseDirectory,
+            trailingToolbar: IconButton(
+              key: const Key('insert-image-button'),
+              tooltip: '插入图片',
+              onPressed: _insertImage,
+              icon: Icon(Icons.image_outlined,
+                  size: 19, color: palette.textSecondary),
+              visualDensity: VisualDensity.compact,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
   Widget _buildEditorPane(
     AppPalette palette,
     String folderName,
     int updatedAt,
   ) {
+    if (_noteFormat == NoteFormat.rich) {
+      return _buildRichEditorPane(palette, folderName, updatedAt);
+    }
     return _wrapWithShortcuts(
       Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -2207,31 +2308,7 @@ class _NoteEditorState extends State<NoteEditor> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  TextField(
-                    controller: titleController,
-                    readOnly: !_isEditing,
-                    onChanged: (_) => _scheduleSave(),
-                    style: TextStyle(
-                      fontSize: 28 * widget.fontScale,
-                      fontWeight: FontWeight.w700,
-                      color: palette.textStrong,
-                    ),
-                    decoration: const InputDecoration(
-                      hintText: '笔记标题',
-                      border: InputBorder.none,
-                      filled: false,
-                      contentPadding: EdgeInsets.zero,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    '$folderName · 更新于 ${formatDate(updatedAt, includeTime: true)}',
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: palette.textMuted,
-                    ),
-                  ),
-                  const SizedBox(height: 20),
+                  _buildTitleHeader(palette, folderName, updatedAt),
                   TextField(
                     key: _contentFieldKey,
                     controller: contentController,
@@ -2418,6 +2495,7 @@ class _NoteEditorState extends State<NoteEditor> {
                       onChanged: widget.onFontScaleChanged,
                     );
                   }
+                  if (value == 'format') _toggleFormat();
                   if (value == 'export') widget.onExport();
                   if (value == 'translate') _translate();
                   if (value == 'delete') _delete();
@@ -2433,6 +2511,19 @@ class _NoteEditorState extends State<NoteEditor> {
                         note.isLocked ? Icons.lock_open : Icons.lock_outline,
                       ),
                       title: Text(note.isLocked ? '取消上锁' : '上锁'),
+                    ),
+                  ),
+                  PopupMenuItem<String>(
+                    value: 'format',
+                    child: ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(Icons.article_outlined),
+                      title: Text(note.format == NoteFormat.rich
+                          ? '切换为 Markdown 格式'
+                          : '切换为富文本格式'),
+                      subtitle: Text(note.format == NoteFormat.rich
+                          ? 'Markdown 模式不支持插入图片'
+                          : '富文本模式支持插入图片'),
                     ),
                   ),
                   const PopupMenuItem<String>(
@@ -2523,8 +2614,10 @@ class _NoteEditorState extends State<NoteEditor> {
               Expanded(
                 child: Text(
                   _isEditing
-                      ? '源码编辑模式：点击“完成编辑”返回所见即所得预览'
-                      : '只读 · 所见即所得：点击“编辑”按钮进入 Markdown 源码模式',
+                      ? (_noteFormat == NoteFormat.rich
+                          ? '富文本格式：可直接插入图片，点击“完成编辑”返回只读预览'
+                          : 'Markdown 源码编辑模式：不支持插入图片，点击“完成编辑”返回预览')
+                      : '只读 · ${_noteFormat.label}格式：点击“编辑”进入${_noteFormat == NoteFormat.rich ? '富文本' : 'Markdown 源码'}模式',
                   style: TextStyle(
                     color: _isEditing ? palette.successText : palette.infoText,
                     fontSize: 13,
@@ -2573,7 +2666,9 @@ class _NoteEditorState extends State<NoteEditor> {
                 style: TextStyle(fontSize: 12, color: palette.textSecondary),
               ),
               const Spacer(),
-              if (_isEditing && _charCount > largeDocumentCharThreshold) ...[
+              if (_isEditing &&
+                  _noteFormat == NoteFormat.markdown &&
+                  _charCount > largeDocumentCharThreshold) ...[
                 Icon(Icons.info_outline, size: 13, color: palette.textMuted),
                 const SizedBox(width: 4),
                 Text(

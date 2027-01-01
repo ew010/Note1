@@ -1,4 +1,19 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+
+/// 在 macOS 上把快捷键提示中的 Ctrl 显示为 ⌘。
+String shortcutLabel(String label) {
+  if (defaultTargetPlatform == TargetPlatform.macOS) {
+    return label.replaceFirst('Ctrl', '⌘');
+  }
+  return label;
+}
+
+class MarkdownFormatIntent extends Intent {
+  const MarkdownFormatIntent(this.format);
+
+  final MarkdownFormat format;
+}
 
 enum MarkdownFormat {
   bold,
