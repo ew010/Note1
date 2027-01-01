@@ -19,6 +19,14 @@ class RichStyleRange {
   final RichSpanStyle style;
 }
 
+class _OffsetSpan {
+  const _OffsetSpan(this.start, this.end, this.span);
+
+  final int start;
+  final int end;
+  final RichSpan span;
+}
+
 /// 支持自定义行内样式（字体颜色、字号、粗体等）的文本控制器。
 ///
 /// Flutter 的 EditableText 会调用 [buildTextSpan] 绘制文本，
@@ -114,9 +122,12 @@ class RichTextEditingController extends TextEditingController {
     return merged;
   }
 
-  List<RichSpan> toSpans() {
-    if (text.isEmpty) return <RichSpan>[];
-    final boundaries = <int>{0, text.length};
+  List<RichSpan> toSpans() =>
+      _offsetSpans().map((item) => item.span).toList(growable: false);
+
+  List<_OffsetSpan> _offsetSpans({Set<int> extraBoundaries = const <int>{}}) {
+    if (text.isEmpty) return <_OffsetSpan>[];
+    final boundaries = <int>{0, text.length, ...extraBoundaries};
     for (final range in _ranges) {
       if (range.start >= 0 && range.start <= text.length) {
         boundaries.add(range.start);
@@ -126,7 +137,7 @@ class RichTextEditingController extends TextEditingController {
       }
     }
     final points = boundaries.toList()..sort();
-    final spans = <RichSpan>[];
+    final spans = <_OffsetSpan>[];
     for (var i = 0; i < points.length - 1; i++) {
       final start = points[i];
       final end = points[i + 1];
@@ -137,7 +148,7 @@ class RichTextEditingController extends TextEditingController {
           style = style.merge(range.style);
         }
       }
-      spans.add(RichSpan(text.substring(start, end), style));
+      spans.add(_OffsetSpan(start, end, RichSpan(text.substring(start, end), style)));
     }
     return spans;
   }
@@ -149,15 +160,31 @@ class RichTextEditingController extends TextEditingController {
     required bool withComposing,
   }) {
     final base = style ?? const TextStyle();
-    final spans = toSpans();
+    final hasComposing = withComposing &&
+        value.composing.isValid &&
+        value.isComposingRangeValid;
+    final composingStart = hasComposing ? value.composing.start : -1;
+    final composingEnd = hasComposing ? value.composing.end : -1;
+    final spans = _offsetSpans(
+      extraBoundaries: hasComposing
+          ? <int>{composingStart, composingEnd}
+          : const <int>{},
+    );
     if (spans.isEmpty) return TextSpan(style: base, text: text);
     return TextSpan(
       style: base,
       children: [
-        for (final span in spans)
+        for (final item in spans)
           TextSpan(
-            text: span.text,
-            style: _styleOf(span.style).merge(base),
+            text: item.span.text,
+            // 行内样式必须覆盖基础样式，否则 TextField 默认文字色会盖掉所选颜色。
+            style: base.merge(_styleOf(item.span.style)).merge(
+                  hasComposing &&
+                          item.start >= composingStart &&
+                          item.end <= composingEnd
+                      ? const TextStyle(decoration: TextDecoration.underline)
+                      : null,
+                ),
           ),
       ],
     );
@@ -373,9 +400,12 @@ class RichTextEditorState extends State<RichTextEditor> {
   }
 
   void _emitSource() {
-    widget.onChanged(serializeRichHtml(
+    // 必须同步 _source：否则输入后父组件 setState 时 didUpdateWidget
+    // 会误判为外部改写而销毁所有块控制器，打断中文输入法组合并清空选区。
+    _source = serializeRichHtml(
       _blocks.map((state) => state.block).toList(),
-    ));
+    );
+    widget.onChanged(_source);
   }
 
   void _onBlockTextChanged(int index) {
@@ -384,6 +414,9 @@ class RichTextEditorState extends State<RichTextEditor> {
     final old = state.block;
     final newText = state.controller.text;
     if (newText == old.text) return;
+    // 中文等输入法组合期间不要把拼音中间态同步到正文/数据库，
+    // 等候选字上屏（composing 结束）后再统一落定。
+    if (state.controller.value.composing.isValid) return;
 
     // 输入换行时拆分为新的富文本块，提供自然的换行体验。
     final selection = state.controller.selection;

@@ -2,7 +2,7 @@
 
 一款**离线优先、无需账号、无服务器**的 Markdown 笔记应用，支持 **Android / Windows / macOS** 三端，基于 Flutter 3.0.x（Dart 2.17）构建。
 
-当前版本：**1.24.0（versionCode 29）** · 仓库：<https://github.com/ew010/Note1>
+当前版本：**1.24.1（versionCode 30）** · 仓库：<https://github.com/ew010/Note1>
 
 所有笔记默认保存在本机 SQLite 数据库中；只有当你主动使用「翻译」或「导入公众号文章」时才会发起网络请求。
 
@@ -260,7 +260,7 @@ simple_note/
 │   ├── wechat_import.dart        公众号链接提取、HTML 抓取与 Markdown 转换
 │   └── wechat_import_dialog.dart 公众号导入弹窗
 ├── test/
-│   └── widget_test.dart          55 项单元与 Widget 测试
+│   └── widget_test.dart          57 项单元与 Widget 测试
 ├── android/                      Android 工程（包名 com.localnote.simple_note，INTERNET 权限）
 ├── windows/                      Windows 工程（含 runner/sqlite3.dll 与 CMake 安装规则）
 ├── macos/                        macOS 工程（Podfile、entitlements、构建脚本）
@@ -356,9 +356,9 @@ CI 兼容性处理：
 ### 发布新版本
 
 ```bash
-# 1. 更新 pubspec.yaml 的 version（如 1.24.0+29）
+# 1. 更新 pubspec.yaml 的 version（如 1.24.1+30）
 # 2. 同步 README.md 与 windows/runner/Runner.rc 中的版本号
-git add -A && git commit -m "发布 v1.24.0"
+git add -A && git commit -m "发布 v1.24.1"
 git tag v1.24.0
 git push origin main
 git push origin v1.24.0
@@ -391,12 +391,12 @@ git push origin v1.24.0
 
 ## 测试
 
-`test/widget_test.dart` 包含 **55 项**自动化测试，覆盖：
+`test/widget_test.dart` 包含 **57 项**自动化测试，覆盖：
 
 - 文件夹与笔记 CRUD、搜索（含特殊字符与上锁笔记）、旧版 SharedPreferences 数据迁移；
 - SQLite 3000 篇笔记批量导入、搜索与增量更新、旧表 `format` 列补齐；
 - 新建时 Markdown / 富文本格式选择、格式锁定与持久化、图片插入权限限制、块级编辑与图片块增删；
-- HTML 富文本解析/序列化、选区字体颜色与字号真实渲染、清除颜色、剪贴板图片粘贴写库；
+- HTML 富文本解析/序列化、选区字体颜色与字号覆盖默认样式、清除颜色、中文 IME 组合与上屏、剪贴板图片粘贴写库；
 - 只读/编辑模式切换、Markdown 格式化与快捷键、字号调节与持久化；
 - 文档目录解析（忽略代码块）、跳转、分段懒加载；
 - 图片引用解析、占位渲染及备份 ZIP 打包/恢复；

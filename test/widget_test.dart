@@ -1730,17 +1730,54 @@ void main() {
       expect(spans[0].style.color, '#E53935');
       expect(spans[0].style.bold, isTrue);
       expect(spans[1].style.isEmpty, isTrue);
+      // 模拟真实 TextField.style：带默认文字色与字号，行内样式必须覆盖它。
       final rendered = controller.buildTextSpan(
         context: null,
-        style: const TextStyle(fontSize: 16),
+        style: const TextStyle(color: Color(0xFF222222), fontSize: 16),
         withComposing: false,
       );
       expect((rendered.children![0] as TextSpan).style?.color,
           const Color(0xFFE53935));
       expect((rendered.children![0] as TextSpan).style?.fontWeight,
           FontWeight.w700);
+      expect((rendered.children![1] as TextSpan).style?.color,
+          const Color(0xFF222222));
+      final sized = RichTextEditingController();
+      sized.value = const TextEditingValue(text: '大字和小字');
+      sized.applyStyle(0, 2, const RichSpanStyle(fontSize: 24, color: '#1E88E5'));
+      final sizedRendered = sized.buildTextSpan(
+        context: null,
+        style: const TextStyle(color: Color(0xFF222222), fontSize: 16),
+        withComposing: false,
+      );
+      expect((sizedRendered.children![0] as TextSpan).style?.fontSize, 24);
+      expect((sizedRendered.children![0] as TextSpan).style?.color,
+          const Color(0xFF1E88E5));
       expect(serializeRichHtml([RichBlock(kind: RichBlockKind.paragraph, spans: spans)]),
           contains('color:#E53935'));
+    });
+
+    test('富文本控制器在中文 IME 组合期间保留下划线并避免中间态入库', () {
+      final controller = RichTextEditingController();
+      controller.value = const TextEditingValue(
+        text: 'zhong',
+        selection: TextSelection.collapsed(offset: 5),
+        composing: TextRange(start: 0, end: 5),
+      );
+      final rendered = controller.buildTextSpan(
+        context: null,
+        style: const TextStyle(color: Color(0xFF222222), fontSize: 16),
+        withComposing: true,
+      );
+      expect((rendered.children!.single as TextSpan).style?.decoration,
+          TextDecoration.underline);
+      final noComposing = controller.buildTextSpan(
+        context: null,
+        style: const TextStyle(color: Color(0xFF222222), fontSize: 16),
+        withComposing: false,
+      );
+      expect((noComposing.children!.single as TextSpan).style?.decoration,
+          isNull);
     });
 
     testWidgets('富文本选中文字可设置与清除字体颜色，并持久化到 HTML',
@@ -1781,16 +1818,25 @@ void main() {
       expect(html, contains('<span style="color:#E53935">红色文字</span>'));
       expect(parseRichHtml(html).first.spans.first.style.color, '#E53935');
 
+      // 编辑态下用真实 TextField.style 验证颜色覆盖基础文字色
+      final editingField = tester.widget<TextField>(field);
+      final editingRendered = editingField.controller!.buildTextSpan(
+        context: tester.element(field),
+        style: editingField.style,
+        withComposing: false,
+      );
+      expect((editingRendered.children!.first as TextSpan).style?.color,
+          const Color(0xFFE53935));
+
       // 切回只读，验证真实颜色渲染到 TextSpan
       await tester.tap(find.byTooltip('完成编辑'));
       await tester.pumpAndSettle();
-      final rendered = tester
-          .widget<TextField>(field)
-          .controller!
-          .buildTextSpan(
-            context: tester.element(field),
-            withComposing: false,
-          );
+      final readOnlyField = tester.widget<TextField>(field);
+      final rendered = readOnlyField.controller!.buildTextSpan(
+        context: tester.element(field),
+        style: readOnlyField.style,
+        withComposing: false,
+      );
       expect((rendered.children!.first as TextSpan).style?.color,
           const Color(0xFFE53935));
 
@@ -1809,6 +1855,54 @@ void main() {
       await tester.pump(const Duration(milliseconds: 500));
       await tester.pumpAndSettle();
       expect(store.noteById(note.id)?.content, isNot(contains('color:')));
+
+      store.dispose();
+    });
+
+    testWidgets('富文本中文输入法组合与上屏不重建输入框、不回滚正文',
+        (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final store = await loadTestStore();
+      final passwordService = await PasswordService.load();
+      final note = store.createNote(format: NoteFormat.rich);
+      store.updateNote(note, title: '中文笔记', content: '<p></p>');
+      await tester.pumpWidget(
+        SimpleNoteApp(store: store, passwordService: passwordService),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('中文笔记'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('编辑'));
+      await tester.pumpAndSettle();
+
+      final field = find.byKey(const Key('rich-block-0'));
+      final controller = tester.widget<TextField>(field).controller!;
+
+      // 拼音组合阶段：不重建控制器，也不把拼音中间态写入正文
+      controller.value = const TextEditingValue(
+        text: 'ni',
+        selection: TextSelection.collapsed(offset: 2),
+        composing: TextRange(start: 0, end: 2),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 260));
+      await tester.pumpAndSettle();
+      expect(identical(tester.widget<TextField>(field).controller, controller),
+          isTrue);
+      expect(controller.value.composing, const TextRange(start: 0, end: 2));
+      expect(store.noteById(note.id)?.content, isNot(contains('ni')));
+
+      // 候选词上屏：经过字数统计的 setState 后控制器仍保持，正文不回滚
+      controller.value = const TextEditingValue(
+        text: '你好',
+        selection: TextSelection.collapsed(offset: 2),
+      );
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pump(const Duration(milliseconds: 260));
+      await tester.pumpAndSettle();
+      expect(store.noteById(note.id)?.content, contains('你好'));
+      expect(identical(tester.widget<TextField>(field).controller, controller),
+          isTrue);
 
       store.dispose();
     });
