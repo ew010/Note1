@@ -263,8 +263,55 @@ class _HomePageState extends State<HomePage> {
     });
   }
 
-  void createNote() {
-    final note = store.createNote(folderId: currentFolderId);
+  /// 新建笔记时先选定格式，创建后该笔记格式固定不可更改。
+  Future<void> createNote() async {
+    final format = await showDialog<NoteFormat>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('新建笔记'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              '选择笔记格式，创建后不可更改：',
+              style: TextStyle(fontSize: 13),
+            ),
+            const SizedBox(height: 12),
+            Card(
+              margin: EdgeInsets.zero,
+              clipBehavior: Clip.antiAlias,
+              child: ListTile(
+                leading: const Icon(Icons.code_outlined),
+                title: const Text('Markdown 格式'),
+                subtitle: const Text('源码编辑与所见即所得预览，不支持插入图片'),
+                onTap: () =>
+                    Navigator.pop(dialogContext, NoteFormat.markdown),
+              ),
+            ),
+            const SizedBox(height: 8),
+            Card(
+              margin: EdgeInsets.zero,
+              clipBehavior: Clip.antiAlias,
+              child: ListTile(
+                leading: const Icon(Icons.article_outlined),
+                title: const Text('富文本格式'),
+                subtitle: const Text('块级所见即所得编辑，支持插入图片'),
+                onTap: () => Navigator.pop(dialogContext, NoteFormat.rich),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('取消'),
+          ),
+        ],
+      ),
+    );
+    if (format == null || !mounted) return;
+    final note = store.createNote(folderId: currentFolderId, format: format);
     setState(() {
       unlockedNoteIds.clear();
       _activateTab(note.id);
@@ -1678,20 +1725,6 @@ class _NoteEditorState extends State<NoteEditor> {
     applyMarkdownFormat(contentController, format);
   }
 
-  void _toggleFormat() {
-    final note = widget.store.noteById(widget.note.id) ?? widget.note;
-    final next =
-        note.format == NoteFormat.rich ? NoteFormat.markdown : NoteFormat.rich;
-    _flushSave();
-    widget.store.setFormat(note.id, next);
-    setState(() {});
-    _showEditorMessage(
-      next == NoteFormat.rich
-          ? '已切换为富文本格式，可以插入图片'
-          : '已切换为 Markdown 格式，仅富文本模式可插入图片',
-    );
-  }
-
   void _onRichTextChanged(String value) {
     if (contentController.text == value) return;
     contentController.text = value;
@@ -1712,8 +1745,7 @@ class _NoteEditorState extends State<NoteEditor> {
   Future<void> _insertImage() async {
     if (!_isEditing) return;
     if (!_noteFormat.supportsImages) {
-      _showEditorMessage('仅富文本格式支持插入图片，请先切换为富文本格式',
-          isError: true);
+      _showEditorMessage('仅富文本格式支持插入图片', isError: true);
       return;
     }
     try {
@@ -2495,7 +2527,6 @@ class _NoteEditorState extends State<NoteEditor> {
                       onChanged: widget.onFontScaleChanged,
                     );
                   }
-                  if (value == 'format') _toggleFormat();
                   if (value == 'export') widget.onExport();
                   if (value == 'translate') _translate();
                   if (value == 'delete') _delete();
@@ -2511,19 +2542,6 @@ class _NoteEditorState extends State<NoteEditor> {
                         note.isLocked ? Icons.lock_open : Icons.lock_outline,
                       ),
                       title: Text(note.isLocked ? '取消上锁' : '上锁'),
-                    ),
-                  ),
-                  PopupMenuItem<String>(
-                    value: 'format',
-                    child: ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      leading: const Icon(Icons.article_outlined),
-                      title: Text(note.format == NoteFormat.rich
-                          ? '切换为 Markdown 格式'
-                          : '切换为富文本格式'),
-                      subtitle: Text(note.format == NoteFormat.rich
-                          ? 'Markdown 模式不支持插入图片'
-                          : '富文本模式支持插入图片'),
                     ),
                   ),
                   const PopupMenuItem<String>(
@@ -2615,9 +2633,9 @@ class _NoteEditorState extends State<NoteEditor> {
                 child: Text(
                   _isEditing
                       ? (_noteFormat == NoteFormat.rich
-                          ? '富文本格式：可直接插入图片，点击“完成编辑”返回只读预览'
-                          : 'Markdown 源码编辑模式：不支持插入图片，点击“完成编辑”返回预览')
-                      : '只读 · ${_noteFormat.label}格式：点击“编辑”进入${_noteFormat == NoteFormat.rich ? '富文本' : 'Markdown 源码'}模式',
+                          ? '富文本格式（新建时选定）：可直接插入图片，点击“完成编辑”返回只读预览'
+                          : 'Markdown 源码编辑模式（新建时选定）：不支持插入图片，点击“完成编辑”返回预览')
+                      : '只读 · ${_noteFormat.label}格式（新建时选定）：点击“编辑”进入${_noteFormat == NoteFormat.rich ? '富文本' : 'Markdown 源码'}模式',
                   style: TextStyle(
                     color: _isEditing ? palette.successText : palette.infoText,
                     fontSize: 13,

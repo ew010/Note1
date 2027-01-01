@@ -1357,13 +1357,13 @@ void main() {
     expect(find.byTooltip('插入图片'), findsNothing);
     expect(find.textContaining('不支持插入图片'), findsOneWidget);
 
+    // 格式在新建时选定，笔记页不再提供切换入口。
     await tester.tap(find.byTooltip('更多操作'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('切换为富文本格式'));
+    expect(find.text('切换为富文本格式'), findsNothing);
+    expect(find.text('切换为 Markdown 格式'), findsNothing);
+    await tester.tap(find.byTooltip('更多操作'));
     await tester.pumpAndSettle();
-    expect(store.noteById(note.id)?.format, NoteFormat.rich);
-    expect(find.byKey(const Key('insert-image-button')), findsOneWidget);
-    expect(find.byTooltip('插入图片'), findsOneWidget);
 
     store.dispose();
   });
@@ -1780,10 +1780,59 @@ void main() {
 
       await tester.tap(find.byTooltip('更多操作'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('切换为 Markdown 格式'));
+      expect(find.text('切换为 Markdown 格式'), findsNothing);
+      expect(find.text('切换为富文本格式'), findsNothing);
+      expect(store.noteById(note.id)?.format, NoteFormat.rich);
+
+      store.dispose();
+    });
+
+    testWidgets('新建笔记时选择格式，创建后锁定且可持久化', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final store = await loadTestStore();
+      final passwordService = await PasswordService.load();
+      await tester.pumpWidget(
+        SimpleNoteApp(store: store, passwordService: passwordService),
+      );
       await tester.pumpAndSettle();
-      expect(store.noteById(note.id)?.format, NoteFormat.markdown);
+
+      // 新建 Markdown 格式笔记
+      await tester.tap(find.byTooltip('新建笔记'));
+      await tester.pumpAndSettle();
+      expect(find.text('选择笔记格式，创建后不可更改：'), findsOneWidget);
+      await tester.tap(find.text('Markdown 格式'));
+      await tester.pumpAndSettle();
+      final mdNote = store.noteMetas().first;
+      expect(store.noteById(mdNote.id)?.format, NoteFormat.markdown);
+      expect(find.textContaining('只读 · Markdown格式'), findsOneWidget);
+
+      await tester.tap(find.byTooltip('编辑'));
+      await tester.pumpAndSettle();
       expect(find.byKey(const Key('insert-image-button')), findsNothing);
+
+      // 返回列表再新建富文本格式笔记
+      await tester.tap(find.byTooltip('返回列表'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('新建笔记'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('富文本格式'));
+      await tester.pumpAndSettle();
+      final richNote = store.noteMetas().first;
+      expect(store.noteById(richNote.id)?.format, NoteFormat.rich);
+      expect(find.textContaining('只读 · 富文本格式'), findsOneWidget);
+
+      await tester.tap(find.byTooltip('编辑'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('insert-image-button')), findsOneWidget);
+
+      // 重新打开应用后格式保持不变
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpWidget(
+        SimpleNoteApp(store: store, passwordService: passwordService),
+      );
+      await tester.pumpAndSettle();
+      expect(store.noteById(mdNote.id)?.format, NoteFormat.markdown);
+      expect(store.noteById(richNote.id)?.format, NoteFormat.rich);
 
       store.dispose();
     });
