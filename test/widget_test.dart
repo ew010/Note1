@@ -1881,6 +1881,40 @@ void main() {
       expect(folderDecoded.files.map((f) => f.name), contains('图文.md'));
     });
 
+    test('导出 ZIP 的中央目录写入 UTF-8 标志位，中文文件名不乱码', () {
+      final note = Note(
+        title: '中文标题笔记',
+        content: '<p>正文</p>',
+        format: NoteFormat.rich,
+      );
+      final bytes = buildNoteMarkdownZip(note, format: NoteExportFormat.html);
+      // 从 ZIP 末尾向前定位 EOCD 记录（0x06054b50）。
+      var eocdOffset = -1;
+      for (var i = bytes.length - 22; i >= 0; i--) {
+        if (bytes[i] == 0x50 &&
+            bytes[i + 1] == 0x4b &&
+            bytes[i + 2] == 0x05 &&
+            bytes[i + 3] == 0x06) {
+          eocdOffset = i;
+          break;
+        }
+      }
+      expect(eocdOffset, greaterThan(0));
+      final cdOffset = bytes[eocdOffset + 16] |
+          (bytes[eocdOffset + 17] << 8) |
+          (bytes[eocdOffset + 18] << 16) |
+          (bytes[eocdOffset + 19] << 24);
+      final centralFlags =
+          bytes[cdOffset + 8] | (bytes[cdOffset + 9] << 8);
+      expect(centralFlags & 0x0800, 0x0800);
+
+      final decoded = archive.ZipDecoder().decodeBytes(bytes);
+      expect(decoded.files.map((f) => f.name), contains('中文标题笔记.html'));
+      final htmlFile =
+          decoded.files.firstWhere((f) => f.name == '中文标题笔记.html');
+      expect(utf8.decode(htmlFile.content as List<int>), contains('中文标题笔记'));
+    });
+
     test('富文本行内样式控制器按选区渲染真实颜色与字号', () {
       final controller = RichTextEditingController();
       controller.value = const TextEditingValue(

@@ -90,6 +90,48 @@ List<int> htmlFileBytes(String content) => <int>[
       ...utf8.encode(content),
     ];
 
+/// 编码 ZIP 并补齐中央目录的 UTF-8 文件名标志位（bit 11）。
+///
+/// archive 3.1.11 只在本地文件头写入 0x0800，中央目录却硬编码为 0，
+/// 导致 Windows 资源管理器等解压器按 GBK/CP437 解读中文文件名，
+/// 把「笔记.html」显示为乱码甚至忽略，看起来像「包里只有图片」。
+List<int> encodeUtf8Zip(Archive archive) {
+  final bytes = ZipEncoder().encode(archive) ?? <int>[];
+  var eocd = -1;
+  for (var i = bytes.length - 22; i >= 0; i--) {
+    if (bytes[i] == 0x50 &&
+        bytes[i + 1] == 0x4b &&
+        bytes[i + 2] == 0x05 &&
+        bytes[i + 3] == 0x06) {
+      eocd = i;
+      break;
+    }
+  }
+  if (eocd < 0 || eocd + 22 > bytes.length) return bytes;
+  final entryCount = bytes[eocd + 10] | (bytes[eocd + 11] << 8);
+  var offset = bytes[eocd + 16] |
+      (bytes[eocd + 17] << 8) |
+      (bytes[eocd + 18] << 16) |
+      (bytes[eocd + 19] << 24);
+  for (var n = 0; n < entryCount; n++) {
+    if (offset + 46 > bytes.length) break;
+    if (bytes[offset] != 0x50 ||
+        bytes[offset + 1] != 0x4b ||
+        bytes[offset + 2] != 0x01 ||
+        bytes[offset + 3] != 0x02) {
+      break;
+    }
+    final flags = (bytes[offset + 8] | (bytes[offset + 9] << 8)) | 0x0800;
+    bytes[offset + 8] = flags;
+    bytes[offset + 9] = flags >> 8;
+    final nameLen = bytes[offset + 28] | (bytes[offset + 29] << 8);
+    final extraLen = bytes[offset + 30] | (bytes[offset + 31] << 8);
+    final commentLen = bytes[offset + 32] | (bytes[offset + 33] << 8);
+    offset += 46 + nameLen + extraLen + commentLen;
+  }
+  return bytes;
+}
+
 String noteToMarkdown(Note note, {bool preserveRichStyles = true}) {
   final body = note.format == NoteFormat.rich && isRichHtml(note.content)
       ? richHtmlToMarkdown(note.content,
@@ -306,7 +348,7 @@ List<int> buildFolderMarkdownZip(
       added: addedImages,
     );
   }
-  return ZipEncoder().encode(archive) ?? <int>[];
+  return encodeUtf8Zip(archive);
 }
 
 /// 将单篇笔记连同正文引用的本地图片打包为 ZIP，导出文件放在压缩包根目录。
@@ -327,7 +369,7 @@ List<int> buildNoteMarkdownZip(
     imageDirectory: imageDirectory,
     added: <String>{},
   );
-  return ZipEncoder().encode(archive) ?? <int>[];
+  return encodeUtf8Zip(archive);
 }
 
 /// 将 JSON 备份与所有被笔记引用的本地图片打包为 ZIP，便于换机迁移。
@@ -350,7 +392,7 @@ List<int> buildBackupZip(
       added: added,
     );
   }
-  return ZipEncoder().encode(archive) ?? <int>[];
+  return encodeUtf8Zip(archive);
 }
 
 void _addReferencedImages(

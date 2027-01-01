@@ -2,7 +2,7 @@
 
 一款**离线优先、无需账号、无服务器**的 Markdown 笔记应用，支持 **Android / Windows / macOS** 三端，基于 Flutter 3.0.x（Dart 2.17）构建。
 
-当前版本：**1.26.1（versionCode 35）** · 仓库：<https://github.com/ew010/Note1>
+当前版本：**1.26.2（versionCode 36）** · 仓库：<https://github.com/ew010/Note1>
 
 所有笔记默认保存在本机 SQLite 数据库中；只有当你主动使用「翻译」或「导入公众号文章」时才会发起网络请求。
 
@@ -87,7 +87,7 @@
   1. **Markdown（保留颜色与字号）**：标题 `#`~`###`、列表 `-`/`1.`、引用 `>`、代码围栏、粗斜体/删除线，颜色与字号以 `<span style="...">` 内联保留，正文中间的内联图片转为 `![alt](images/...)`；
   2. **Markdown（纯文本样式）**：忽略颜色与字号，仅保留通用 Markdown 语法，便于纯文本编辑器阅读；
   3. **HTML 文件（完整富文本）**：导出独立 `.html`，完整保留彩色排版、字号与内联图片，请用浏览器打开。
-  选中格式后，若正文引用了本地图片则自动导出为 ZIP（`.zip` 内含 `.md`/`.html` + `images/`，解压后打开其中的笔记文件）；HTML 文件统一写入 UTF-8 BOM 并声明 `<meta charset="utf-8">`，避免 Windows 记事本等程序按 GBK 误读中文。完整备份 JSON/ZIP 则原样保留 HTML 与 `format` 字段，可无损还原。
+  选中格式后，若正文引用了本地图片则自动导出为 ZIP（`.zip` 内含 `.md`/`.html` + `images/`，解压后打开其中的笔记文件）；HTML 文件统一写入 UTF-8 BOM 并声明 `<meta charset="utf-8">`，ZIP 中央目录补齐 UTF-8 文件名标志位，避免 Windows 解压器与记事本按 GBK 误读中文。完整备份 JSON/ZIP 则原样保留 HTML 与 `format` 字段，可无损还原。
 - 两种模式共用同一份标题栏：左侧为返回按钮（窄屏/平板显示）与文件夹归属下拉，右侧仅保留「编辑 / 完成编辑」「文档目录」和右上角三点菜单。
 - 编辑器底部状态栏显示「自动保存到本机」和当前字数；Markdown 源码模式超过 **3 万字**时额外提示「大文档源码编辑可能较慢」，富文本编辑器整篇使用单个可滚动 `TextField`，无需多块控制器。
 
@@ -362,12 +362,12 @@ CI 兼容性处理：
 ### 发布新版本
 
 ```bash
-# 1. 更新 pubspec.yaml 的 version（如 1.26.1+35）
+# 1. 更新 pubspec.yaml 的 version（如 1.26.2+36）
 # 2. 同步 README.md 与 windows/runner/Runner.rc 中的版本号
-git add -A && git commit -m "发布 v1.26.1"
-git tag v1.26.1
+git add -A && git commit -m "发布 v1.26.2"
+git tag v1.26.2
 git push origin main
-git push origin v1.26.1
+git push origin v1.26.2
 ```
 
 > 如果新版 macOS runner 的 Xcode 与 Flutter 3.0.0 不兼容，可在 workflow 中调整 `FLUTTER_VERSION` 或固定 `macos-latest` 的运行器版本。
