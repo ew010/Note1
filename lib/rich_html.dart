@@ -598,7 +598,7 @@ List<DocumentHeading> richHtmlHeadings(String html) {
 }
 
 /// 将富文本 HTML 转为 Markdown，用于导出与兼容旧式预览。
-String richHtmlToMarkdown(String html) {
+String richHtmlToMarkdown(String html, {bool preserveInlineStyles = true}) {
   if (!isRichHtml(html)) return html;
   final blocks = parseRichHtml(html);
   final out = <String>[];
@@ -607,26 +607,32 @@ String richHtmlToMarkdown(String html) {
   for (final block in blocks) {
     switch (block.kind) {
       case RichBlockKind.heading1:
-        out.add('# ${_spansToMarkdown(block.spans)}');
+        out.add('# ${_spansToMarkdown(block.spans,
+            preserveInlineStyles: preserveInlineStyles)}');
         ordered = 1;
         break;
       case RichBlockKind.heading2:
-        out.add('## ${_spansToMarkdown(block.spans)}');
+        out.add('## ${_spansToMarkdown(block.spans,
+            preserveInlineStyles: preserveInlineStyles)}');
         ordered = 1;
         break;
       case RichBlockKind.heading3:
-        out.add('### ${_spansToMarkdown(block.spans)}');
+        out.add('### ${_spansToMarkdown(block.spans,
+            preserveInlineStyles: preserveInlineStyles)}');
         ordered = 1;
         break;
       case RichBlockKind.bullet:
-        out.add('- ${_spansToMarkdown(block.spans)}');
+        out.add('- ${_spansToMarkdown(block.spans,
+            preserveInlineStyles: preserveInlineStyles)}');
         ordered = 1;
         break;
       case RichBlockKind.numbered:
-        out.add('${ordered++}. ${_spansToMarkdown(block.spans)}');
+        out.add('${ordered++}. ${_spansToMarkdown(block.spans,
+            preserveInlineStyles: preserveInlineStyles)}');
         break;
       case RichBlockKind.quote:
-        out.add('> ${_spansToMarkdown(block.spans)}');
+        out.add('> ${_spansToMarkdown(block.spans,
+            preserveInlineStyles: preserveInlineStyles)}');
         ordered = 1;
         break;
       case RichBlockKind.code:
@@ -656,7 +662,8 @@ String richHtmlToMarkdown(String html) {
           out.add('```');
           inCode = false;
         }
-        out.add(_spansToMarkdown(block.spans));
+        out.add(_spansToMarkdown(block.spans,
+            preserveInlineStyles: preserveInlineStyles));
         ordered = 1;
         break;
     }
@@ -665,7 +672,8 @@ String richHtmlToMarkdown(String html) {
   return out.join('\n\n');
 }
 
-String _spansToMarkdown(List<RichSpan> spans) {
+String _spansToMarkdown(List<RichSpan> spans,
+    {bool preserveInlineStyles = true}) {
   final buffer = StringBuffer();
   for (final span in spans) {
     if (span.imageRef != null) {
@@ -678,13 +686,15 @@ String _spansToMarkdown(List<RichSpan> spans) {
     if (span.style.italic) text = '*$text*';
     if (span.style.strike) text = '~~$text~~';
     if (span.style.underline) text = '<u>$text</u>';
-    final color = span.style.color;
-    if (color != null && color.isNotEmpty && color != 'black') {
-      text = '<span style="color:$color">$text</span>';
-    }
-    final size = span.style.fontSize;
-    if (size != null) {
-      text = '<span style="font-size:${_formatFontSize(size)}px">$text</span>';
+    if (preserveInlineStyles) {
+      final color = span.style.color;
+      if (color != null && color.isNotEmpty && color != 'black') {
+        text = '<span style="color:$color">$text</span>';
+      }
+      final size = span.style.fontSize;
+      if (size != null) {
+        text = '<span style="font-size:${_formatFontSize(size)}px">$text</span>';
+      }
     }
     final link = span.style.link;
     if (link != null && link.isNotEmpty) text = '[$text]($link)';

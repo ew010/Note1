@@ -367,6 +367,38 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
+  Future<NoteExportFormat?> _pickExportFormat() {
+    return showDialog<NoteExportFormat>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('选择导出格式'),
+        content: SizedBox(
+          width: 320,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (final format in NoteExportFormat.values)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(format.label),
+                    subtitle: Text(format.description),
+                    onTap: () => Navigator.pop(dialogContext, format),
+                  ),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('取消'),
+          ),
+        ],
+      ),
+    );
+  }
+
   Future<void> exportBackup() async {
     if (store.noteMetas().any((note) => note.isLocked)) {
       if (passwordService.hasPassword) {
@@ -422,6 +454,7 @@ class _HomePageState extends State<HomePage> {
   Future<void> exportNote(
     String noteId, {
     bool skipLockCheck = false,
+    NoteExportFormat? format,
   }) async {
     final note = store.noteById(noteId);
     if (note == null) return;
@@ -429,6 +462,8 @@ class _HomePageState extends State<HomePage> {
       return;
     }
     if (!mounted) return;
+    format ??= await _pickExportFormat();
+    if (format == null || !mounted) return;
     try {
       final imageDirectory = NoteImageStore.baseDirectory;
       final imageNames = imageDirectory == null
@@ -439,10 +474,11 @@ class _HomePageState extends State<HomePage> {
             );
       if (imageNames.isNotEmpty) {
         final result = await exportBinaryFile(
-          fileName: '${safeFileName(note.title)}.zip',
+          fileName: '${safeFileName(note.title)}${format.extension}',
           bytes: buildNoteMarkdownZip(
             note,
             imageDirectory: imageDirectory,
+            format: format,
           ),
           mimeType: 'application/zip',
           shareTitle: '${note.title}（含 ${imageNames.length} 张图片）',
@@ -450,11 +486,10 @@ class _HomePageState extends State<HomePage> {
         _showMessage('${result.message}（已连同 ${imageNames.length} 张图片导出）');
         return;
       }
-      final markdown = noteToMarkdown(note);
       final result = await exportTextFile(
-        fileName: '${safeFileName(note.title)}.md',
-        content: markdown,
-        mimeType: 'text/markdown',
+        fileName: '${safeFileName(note.title)}${format.extension}',
+        content: noteToExport(note, format),
+        mimeType: format.mimeType,
         shareTitle: note.title,
       );
       _showMessage(result.message);
@@ -463,7 +498,10 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
-  Future<void> exportFolder(NoteFolder folder) async {
+  Future<void> exportFolder(
+    NoteFolder folder, {
+    NoteExportFormat? format,
+  }) async {
     final notes =
         store.allNotes().where((note) => note.folderId == folder.id).toList();
     if (notes.isEmpty) {
@@ -477,16 +515,19 @@ class _HomePageState extends State<HomePage> {
       return;
     }
     if (!mounted) return;
+    format ??= await _pickExportFormat();
+    if (format == null || !mounted) return;
 
     try {
       final result = await exportBinaryFile(
-        fileName: folderMarkdownFileName(folder.name),
+        fileName: folderExportFileName(folder.name, format),
         bytes: buildFolderMarkdownZip(
           notes,
           imageDirectory: NoteImageStore.baseDirectory,
+          format: format,
         ),
         mimeType: 'application/zip',
-        shareTitle: '${folder.name} · Markdown 导出',
+        shareTitle: '${folder.name} · ${format.label}',
       );
       _showMessage(result.message);
     } catch (error) {

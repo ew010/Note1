@@ -21,6 +21,45 @@ class ExportResult {
 
 const String backupJsonEntryName = 'backup.json';
 
+/// 单篇/文件夹导出可选格式。
+enum NoteExportFormat {
+  /// Markdown 兼容文本，颜色与字号以 HTML 内联标签保留。
+  markdown,
+
+  /// Markdown 兼容文本，忽略颜色与字号，仅保留常规 Markdown 样式。
+  markdownPlain,
+
+  /// 独立 HTML 文件，完整保留富文本彩色排版与内联图片。
+  html;
+
+  String get extension => this == NoteExportFormat.html ? '.html' : '.md';
+
+  String get mimeType =>
+      this == NoteExportFormat.html ? 'text/html' : 'text/markdown';
+
+  String get label {
+    switch (this) {
+      case NoteExportFormat.markdown:
+        return 'Markdown（保留颜色与字号）';
+      case NoteExportFormat.markdownPlain:
+        return 'Markdown（纯文本样式）';
+      case NoteExportFormat.html:
+        return 'HTML 文件（完整富文本）';
+    }
+  }
+
+  String get description {
+    switch (this) {
+      case NoteExportFormat.markdown:
+        return '标题、列表、粗斜体转为 Markdown，颜色与字号以 HTML 内联标签保留';
+      case NoteExportFormat.markdownPlain:
+        return '忽略颜色与字号，仅保留通用 Markdown 语法，便于纯文本编辑器阅读';
+      case NoteExportFormat.html:
+        return '独立 .html 文件，完整保留彩色排版、字号与内联图片';
+    }
+  }
+}
+
 String backupFileName() {
   final now = DateTime.now();
   String two(int value) => value.toString().padLeft(2, '0');
@@ -36,26 +75,201 @@ String safeFileName(String value) {
   return cleaned.isEmpty ? '未命名笔记' : cleaned;
 }
 
-String noteToMarkdown(Note note) {
+String _escapeHtml(String value) => value
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;');
+
+String noteToMarkdown(Note note, {bool preserveRichStyles = true}) {
   final body = note.format == NoteFormat.rich && isRichHtml(note.content)
-      ? richHtmlToMarkdown(note.content)
+      ? richHtmlToMarkdown(note.content,
+          preserveInlineStyles: preserveRichStyles)
       : note.content;
   return '# ${note.title}\n\n$body';
 }
 
-String folderMarkdownFileName(String folderName) {
-  final now = DateTime.now();
-  String two(int value) => value.toString().padLeft(2, '0');
-  return '${safeFileName(folderName)}_markdown_${now.year}${two(now.month)}${two(now.day)}_${two(now.hour)}${two(now.minute)}${two(now.second)}.zip';
+String noteToHtml(Note note) {
+  final body = note.format == NoteFormat.rich && isRichHtml(note.content)
+      ? note.content
+      : markdownToSimpleHtml(note.content);
+  return '<!DOCTYPE html>\n'
+      '<html lang="zh-CN">\n'
+      '<head>\n'
+      '<meta charset="utf-8">\n'
+      '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
+      '<title>${_escapeHtml(note.title)}</title>\n'
+      '<style>\n'
+      'body{max-width:820px;margin:40px auto;padding:0 20px;line-height:1.8;'
+      'font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;'
+      'color:#222;background:#fff}\n'
+      'img{max-width:100%;height:auto}\n'
+      'pre{background:#f5f5f5;padding:12px;border-radius:6px;overflow-x:auto}\n'
+      'blockquote{border-left:4px solid #ddd;margin:1em 0;padding-left:12px;color:#666}\n'
+      '</style>\n'
+      '</head>\n'
+      '<body>\n'
+      '<h1>${_escapeHtml(note.title)}</h1>\n'
+      '$body\n'
+      '</body>\n'
+      '</html>\n';
 }
 
-/// 将笔记列表打包为 ZIP，每个笔记对应一个 Markdown 文件。
+String noteToExport(Note note, NoteExportFormat format) {
+  switch (format) {
+    case NoteExportFormat.markdown:
+      return noteToMarkdown(note);
+    case NoteExportFormat.markdownPlain:
+      return noteToMarkdown(note, preserveRichStyles: false);
+    case NoteExportFormat.html:
+      return noteToHtml(note);
+  }
+}
+
+/// 把 Markdown 笔记正文转为轻量 HTML，供 HTML 导出使用。
+String markdownToSimpleHtml(String markdown) {
+  final lines = markdown.split('\n');
+  final out = <String>[];
+  final paragraph = <String>[];
+  final bullets = <String>[];
+  final numbered = <String>[];
+  final codeLines = <String>[];
+
+  String inline(String text) {
+    var html = _escapeHtml(text);
+    html = html.replaceAllMapped(
+      RegExp(r'!\[([^\]]*)\]\(([^)\s]+)\)'),
+      (m) => '<img src="${m.group(2)}" alt="${m.group(1)}">',
+    );
+    html = html.replaceAllMapped(
+      RegExp(r'`([^`]+)`'),
+      (m) => '<code>${m.group(1)}</code>',
+    );
+    html = html.replaceAllMapped(
+      RegExp(r'\*\*([^*]+)\*\*'),
+      (m) => '<strong>${m.group(1)}</strong>',
+    );
+    html = html.replaceAllMapped(
+      RegExp(r'\*([^*]+)\*'),
+      (m) => '<em>${m.group(1)}</em>',
+    );
+    html = html.replaceAllMapped(
+      RegExp(r'~~([^~]+)~~'),
+      (m) => '<s>${m.group(1)}</s>',
+    );
+    html = html.replaceAllMapped(
+      RegExp(r'\[([^\]]+)\]\(([^)\s]+)\)'),
+      (m) => '<a href="${m.group(2)}">${m.group(1)}</a>',
+    );
+    return html;
+  }
+
+  void flushParagraph() {
+    if (paragraph.isEmpty) return;
+    out.add('<p>${paragraph.map(inline).join('<br>')}</p>');
+    paragraph.clear();
+  }
+
+  void flushLists() {
+    if (bullets.isNotEmpty) {
+      out.add('<ul>${bullets.map((e) => '<li>${inline(e)}</li>').join()}</ul>');
+      bullets.clear();
+    }
+    if (numbered.isNotEmpty) {
+      out.add('<ol>${numbered.map((e) => '<li>${inline(e)}</li>').join()}</ol>');
+      numbered.clear();
+    }
+  }
+
+  void flushCode() {
+    if (codeLines.isEmpty) return;
+    out.add('<pre><code>${_escapeHtml(codeLines.join('\n'))}</code></pre>');
+    codeLines.clear();
+  }
+
+  var inCode = false;
+  for (final line in lines) {
+    if (line.trim().startsWith('```')) {
+      flushParagraph();
+      flushLists();
+      if (inCode) {
+        flushCode();
+      }
+      inCode = !inCode;
+      continue;
+    }
+    if (inCode) {
+      codeLines.add(line);
+      continue;
+    }
+    final trimmed = line.trim();
+    if (trimmed.isEmpty) {
+      flushParagraph();
+      flushLists();
+      continue;
+    }
+    final heading = RegExp(r'^(#{1,6})\s+(.*)$').firstMatch(trimmed);
+    if (heading != null) {
+      flushParagraph();
+      flushLists();
+      final level = heading.group(1)!.length;
+      out.add('<h$level>${inline(heading.group(2)!)}</h$level>');
+      continue;
+    }
+    if (trimmed == '---' || trimmed == '***') {
+      flushParagraph();
+      flushLists();
+      out.add('<hr>');
+      continue;
+    }
+    final bullet = RegExp(r'^[-*+]\s+(.*)$').firstMatch(trimmed);
+    if (bullet != null) {
+      flushParagraph();
+      if (numbered.isNotEmpty) flushLists();
+      bullets.add(bullet.group(1)!);
+      continue;
+    }
+    final ordered = RegExp(r'^\d+\.\s+(.*)$').firstMatch(trimmed);
+    if (ordered != null) {
+      flushParagraph();
+      if (bullets.isNotEmpty) flushLists();
+      numbered.add(ordered.group(1)!);
+      continue;
+    }
+    if (trimmed.startsWith('> ')) {
+      flushParagraph();
+      flushLists();
+      out.add('<blockquote>${inline(trimmed.substring(2))}</blockquote>');
+      continue;
+    }
+    flushLists();
+    paragraph.add(line);
+  }
+  flushParagraph();
+  flushLists();
+  flushCode();
+  return out.join('\n');
+}
+
+String folderExportFileName(
+    String folderName, NoteExportFormat format) {
+  final now = DateTime.now();
+  String two(int value) => value.toString().padLeft(2, '0');
+  final kind = format == NoteExportFormat.html ? 'html' : 'markdown';
+  return '${safeFileName(folderName)}_${kind}_${now.year}${two(now.month)}${two(now.day)}_${two(now.hour)}${two(now.minute)}${two(now.second)}.zip';
+}
+
+String folderMarkdownFileName(String folderName) =>
+    folderExportFileName(folderName, NoteExportFormat.markdown);
+
+/// 将笔记列表打包为 ZIP，每个笔记对应一个导出文件。
 ///
 /// 传入 [imageDirectory] 时，会把正文引用且存在的本地图片一并放入
-/// ZIP 的 `images/` 目录，Markdown 中的相对引用可直接生效。
+/// ZIP 的 `images/` 目录，正文中的相对引用可直接生效。
 List<int> buildFolderMarkdownZip(
   Iterable<Note> notes, {
   String? imageDirectory,
+  NoteExportFormat format = NoteExportFormat.markdown,
 }) {
   final archive = Archive();
   final usedNames = <String>{};
@@ -63,12 +277,12 @@ List<int> buildFolderMarkdownZip(
   for (final note in notes) {
     final base = safeFileName(note.title);
     var index = 1;
-    var fileName = '$base.md';
+    var fileName = '$base${format.extension}';
     while (!usedNames.add(fileName.toLowerCase())) {
       index++;
-      fileName = '${base}_$index.md';
+      fileName = '${base}_$index${format.extension}';
     }
-    final bytes = utf8.encode(noteToMarkdown(note));
+    final bytes = utf8.encode(noteToExport(note, format));
     archive.addFile(ArchiveFile(fileName, bytes.length, bytes));
     _addReferencedImages(
       archive,
@@ -80,11 +294,15 @@ List<int> buildFolderMarkdownZip(
   return ZipEncoder().encode(archive) ?? <int>[];
 }
 
-/// 将单篇笔记连同正文引用的本地图片打包为 ZIP，Markdown 文件放在压缩包根目录。
-List<int> buildNoteMarkdownZip(Note note, {String? imageDirectory}) {
+/// 将单篇笔记连同正文引用的本地图片打包为 ZIP，导出文件放在压缩包根目录。
+List<int> buildNoteMarkdownZip(
+  Note note, {
+  String? imageDirectory,
+  NoteExportFormat format = NoteExportFormat.markdown,
+}) {
   final archive = Archive();
-  final fileName = '${safeFileName(note.title)}.md';
-  final bytes = utf8.encode(noteToMarkdown(note));
+  final fileName = '${safeFileName(note.title)}${format.extension}';
+  final bytes = utf8.encode(noteToExport(note, format));
   archive.addFile(ArchiveFile(fileName, bytes.length, bytes));
   _addReferencedImages(
     archive,

@@ -1184,6 +1184,15 @@ void main() {
     expect(find.text('夜间模式'), findsOneWidget);
     expect(find.text('解锁密码'), findsOneWidget);
 
+    await tester.tap(find.text('导出 Markdown'));
+    await tester.pumpAndSettle();
+    expect(find.text('选择导出格式'), findsOneWidget);
+    for (final format in NoteExportFormat.values) {
+      expect(find.text(format.label), findsOneWidget);
+    }
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+
     store.dispose();
   });
 
@@ -1775,6 +1784,78 @@ void main() {
       expect(markdown, contains('![配图](images/img_a.png)'));
       expect(markdown, contains('- 要点一'));
       expect(markdown, isNot(contains('<h1>')));
+    });
+
+    test('富文本支持三种导出格式：保留样式、纯文本样式与完整 HTML', () {
+      const html =
+          '<h1>第一章</h1><p><span style="color:#E53935; font-size:20px">红色大字</span>'
+          '<img src="images/img_a.png" alt="配图"></p><ul><li>要点一</li></ul>';
+      final note = Note(
+        title: '导出测试',
+        content: html,
+        format: NoteFormat.rich,
+      );
+      final rich = noteToExport(note, NoteExportFormat.markdown);
+      expect(rich, contains('<span style="color:#E53935">'));
+      expect(rich, contains('font-size:20px'));
+      expect(rich, contains('![配图](images/img_a.png)'));
+
+      final plain = noteToExport(note, NoteExportFormat.markdownPlain);
+      expect(plain, contains('# 第一章'));
+      expect(plain, contains('红色大字'));
+      expect(plain, contains('![配图](images/img_a.png)'));
+      expect(plain, isNot(contains('color:')));
+      expect(plain, isNot(contains('font-size:')));
+
+      final htmlExport = noteToExport(note, NoteExportFormat.html);
+      expect(htmlExport, startsWith('<!DOCTYPE html>'));
+      expect(htmlExport, contains('<title>导出测试</title>'));
+      expect(htmlExport, contains('color:#E53935'));
+      expect(htmlExport, contains('font-size:20px'));
+      expect(htmlExport, contains('<img src="images/img_a.png" alt="配图">'));
+      expect(htmlExport, contains('</html>'));
+
+      final mdNote = Note(title: 'MD', content: '# 标题\n\n**粗体**');
+      final mdAsHtml = noteToExport(mdNote, NoteExportFormat.html);
+      expect(mdAsHtml, contains('<h1>标题</h1>'));
+      expect(mdAsHtml, contains('<strong>粗体</strong>'));
+    });
+
+    test('单篇与文件夹导出 ZIP 按所选格式命名并打包图片', () async {
+      final directory = await Directory.systemTemp.createTemp('simple_note_export_');
+      addTearDown(() async {
+        if (directory.existsSync()) await directory.delete(recursive: true);
+      });
+      await File('${directory.path}${Platform.pathSeparator}img_a.png')
+          .writeAsBytes(<int>[137, 80, 78, 71]);
+      NoteImageStore.configureForTesting(directory.path);
+      addTearDown(() => NoteImageStore.configureForTesting(null));
+
+      final note = Note(
+        title: '图文',
+        content: '<p>说明<img src="images/img_a.png" alt="配图"></p>',
+        format: NoteFormat.rich,
+      );
+      final zipBytes = buildNoteMarkdownZip(
+        note,
+        imageDirectory: directory.path,
+        format: NoteExportFormat.html,
+      );
+      final decoded = archive.ZipDecoder().decodeBytes(zipBytes);
+      final names = decoded.files.map((f) => f.name).toList();
+      expect(names, contains('图文.html'));
+      expect(names, contains('images/img_a.png'));
+      final htmlFile = decoded.files.firstWhere((f) => f.name == '图文.html');
+      expect(utf8.decode(htmlFile.content as List<int>),
+          contains('<!DOCTYPE html>'));
+
+      final folderBytes = buildFolderMarkdownZip(
+        [note],
+        imageDirectory: directory.path,
+        format: NoteExportFormat.markdownPlain,
+      );
+      final folderDecoded = archive.ZipDecoder().decodeBytes(folderBytes);
+      expect(folderDecoded.files.map((f) => f.name), contains('图文.md'));
     });
 
     test('富文本行内样式控制器按选区渲染真实颜色与字号', () {
