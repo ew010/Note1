@@ -13,6 +13,14 @@
 - **插入图片**：编辑模式下点击工具栏的“插入图片”按钮，可一次选择多张本地图片
 - 导出当前笔记 Markdown、导出文件夹 Markdown ZIP、完整备份与恢复
 - **GitHub Actions**：自动测试并构建 Android / Windows / macOS 安装包
+- **SQLite 存储**：笔记保存在本地 SQLite 数据库中，支持成千上万篇笔记；搜索与保存均为增量操作
+
+## 存储与迁移说明
+
+- 数据库文件位于应用文档目录的 `simple_note.sqlite`（WAL 模式），图片仍单独存放在 `note_images/`。
+- 旧版本保存在 SharedPreferences 中的数据会在首次启动时自动迁移到 SQLite，迁移成功后才清除旧键；备份导入/导出仍兼容原有 JSON 与 ZIP 格式。
+- 列表只加载标题、时间与 200 字预览，正文按 id 按需读取；搜索在 SQLite 侧完成，不把整库正文装入内存。
+- Android 与 macOS 使用系统 SQLite 动态库；Windows 随程序附带 `windows/runner/sqlite3.dll`。
 
 ## 插入图片说明
 
@@ -53,15 +61,15 @@ bash macos/build_macos.sh
 工作流文件位于 `.github/workflows/build.yml`：
 
 - `push` / `pull_request` / 手动触发：运行 `flutter analyze`、`flutter test`，并分别构建 Android APK、Windows x64 便携包、macOS 应用，产物上传为 Actions Artifacts。
-- 推送形如 `v1.19.0` 的标签时：额外创建一个 GitHub Release，并附带上述三个平台的产物。
+- 推送形如 `v1.20.0` 的标签时：额外创建一个 GitHub Release，并附带上述三个平台的产物。
 - Flutter 版本由 workflow 顶部的 `FLUTTER_VERSION` 指定（当前为 `3.0.0`）。如果后续升级依赖或调整了 SDK 要求，可修改该值。
 - macOS 产物为未签名的 `.app`，首次打开需在“系统设置 → 隐私与安全性”中放行，或在 Finder 中右键选择“打开”。
 
 ### 发布新版本
 
 ```bash
-git tag v1.19.0
-git push origin v1.18.0
+git tag v1.20.0
+git push origin v1.20.0
 ```
 
 ## 目录结构

@@ -86,6 +86,11 @@ if(PLUGIN_BUNDLED_LIBRARIES)
     COMPONENT Runtime)
 endif()
 
+# Windows 系统不自带 sqlite3.dll，随应用分发供 Dart FFI 加载。
+install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/runner/sqlite3.dll"
+  DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
+  COMPONENT Runtime)
+
 # Fully re-copy the assets directory on each build to avoid having stale files
 # from a previous install.
 set(FLUTTER_ASSET_DIR_NAME "flutter_assets")

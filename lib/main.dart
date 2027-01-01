@@ -189,15 +189,12 @@ class _HomePageState extends State<HomePage> {
   }
 
   Note? _noteById(String id) {
-    for (final note in store.database.notes) {
-      if (note.id == id) return note;
-    }
-    return null;
+    return store.noteById(id);
   }
 
   /// 笔记被删除或数据被替换后，清理失效标签并保持当前标签有效。
   void _pruneTabs() {
-    final valid = store.database.notes.map((note) => note.id).toSet();
+    final valid = store.noteMetas().map((note) => note.id).toSet();
     openNoteIds.removeWhere((id) => !valid.contains(id));
     unlockedNoteIds.removeWhere((id) => !valid.contains(id));
     if (openNoteIds.isEmpty) {
@@ -248,7 +245,7 @@ class _HomePageState extends State<HomePage> {
   String get currentTitle {
     if (selectedFolderKey == allNotesKey) return '全部笔记';
     if (selectedFolderKey == unfiledNotesKey) return '未归档';
-    return store.database.folders
+    return store.folders
         .firstWhere(
           (folder) => folder.id == selectedFolderKey,
           orElse: () => NoteFolder(name: '文件夹'),
@@ -301,7 +298,7 @@ class _HomePageState extends State<HomePage> {
 
   Future<void> deleteFolder(NoteFolder folder) async {
     final count =
-        store.database.notes.where((note) => note.folderId == folder.id).length;
+        store.noteMetas().where((note) => note.folderId == folder.id).length;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -334,7 +331,7 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> exportBackup() async {
-    if (store.database.notes.any((note) => note.isLocked)) {
+    if (store.noteMetas().any((note) => note.isLocked)) {
       if (passwordService.hasPassword) {
         final verified = await showUnlockPasswordDialog(
           context,
@@ -353,18 +350,18 @@ class _HomePageState extends State<HomePage> {
       final json = store.exportJson();
       final imageDirectory = NoteImageStore.baseDirectory;
       final hasImages = imageDirectory != null &&
-          store.database.notes.any(
-            (note) => NoteImageStore.existingImageNames(
-              note.content,
-              directory: imageDirectory,
-            ).isNotEmpty,
-          );
+          store.allNotes().any(
+                (note) => NoteImageStore.existingImageNames(
+                  note.content,
+                  directory: imageDirectory,
+                ).isNotEmpty,
+              );
       if (hasImages) {
         final result = await exportBinaryFile(
           fileName: backupArchiveFileName(),
           bytes: buildBackupZip(
             json,
-            markdownContents: store.database.notes.map((note) => note.content),
+            markdownContents: store.allNotes().map((note) => note.content),
             imageDirectory: imageDirectory,
           ),
           mimeType: 'application/zip',
@@ -386,9 +383,11 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> exportNote(
-    Note note, {
+    String noteId, {
     bool skipLockCheck = false,
   }) async {
+    final note = store.noteById(noteId);
+    if (note == null) return;
     if (!skipLockCheck && !await _confirmLockedAccess(note, action: '导出')) {
       return;
     }
@@ -428,9 +427,8 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> exportFolder(NoteFolder folder) async {
-    final notes = store.database.notes
-        .where((note) => note.folderId == folder.id)
-        .toList();
+    final notes =
+        store.allNotes().where((note) => note.folderId == folder.id).toList();
     if (notes.isEmpty) {
       _showMessage('“${folder.name}”中没有可导出的笔记');
       return;
@@ -481,7 +479,9 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  Future<void> openNote(Note note) async {
+  Future<void> openNote(String noteId) async {
+    final note = store.noteById(noteId);
+    if (note == null) return;
     if (note.isLocked && !await _confirmLockedAccess(note, action: '打开')) {
       return;
     }
@@ -495,7 +495,9 @@ class _HomePageState extends State<HomePage> {
     });
   }
 
-  Future<void> toggleNoteLock(Note note) async {
+  Future<void> toggleNoteLock(String noteId) async {
+    final note = store.noteById(noteId);
+    if (note == null) return;
     if (note.isLocked) {
       if (passwordService.hasPassword) {
         final verified = await showUnlockPasswordDialog(
@@ -772,7 +774,7 @@ class _HomePageState extends State<HomePage> {
                 if (value == 'import') importBackup();
                 if (value == 'export') exportBackup();
                 if (value == 'export_folder' && currentFolderId != null) {
-                  final folder = store.database.folders
+                  final folder = store.folders
                       .where((item) => item.id == currentFolderId)
                       .firstOrNull;
                   if (folder != null) exportFolder(folder);
@@ -849,8 +851,8 @@ class _HomePageState extends State<HomePage> {
 
   Widget _buildSidebar() {
     final palette = AppPalette.of(context);
-    final notes = store.database.notes;
-    final folders = store.database.folders;
+    final notes = store.noteMetas();
+    final folders = store.folders;
     return Drawer(
       elevation: 0,
       child: ColoredBox(
@@ -1091,15 +1093,14 @@ class _HomePageState extends State<HomePage> {
   Widget _buildNoteList() {
     final palette = AppPalette.of(context);
     final query = searchQuery.trim().toLowerCase();
-    final notes = store.database.notes.where((note) {
+    final matches = query.isEmpty ? null : store.searchNoteIds(query);
+    final notes = store.noteMetas().where((note) {
       final inFolder = selectedFolderKey == allNotesKey
           ? true
           : selectedFolderKey == unfiledNotesKey
               ? note.folderId == null
               : note.folderId == selectedFolderKey;
-      final matchesSearch = query.isEmpty ||
-          note.title.toLowerCase().contains(query) ||
-          (!note.isLocked && note.content.toLowerCase().contains(query));
+      final matchesSearch = matches == null || matches.contains(note.id);
       return inFolder && matchesSearch;
     }).toList()
       ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
@@ -1150,7 +1151,7 @@ class _HomePageState extends State<HomePage> {
                 onPressed: currentFolderId == null
                     ? null
                     : () {
-                        final folder = store.database.folders
+                        final folder = store.folders
                             .where((item) => item.id == currentFolderId)
                             .firstOrNull;
                         if (folder != null) exportFolder(folder);
@@ -1184,7 +1185,7 @@ class _HomePageState extends State<HomePage> {
                     final selected = note.id == selectedNoteId;
                     final previewText = note.isLocked
                         ? '已上锁 · 输入密码后查看'
-                        : _listPreview(note.content);
+                        : _listPreview(note.preview);
                     return Card(
                       margin: EdgeInsets.zero,
                       color: selected ? palette.cardSelected : palette.card,
@@ -1260,13 +1261,13 @@ class _HomePageState extends State<HomePage> {
                           icon: const Icon(Icons.more_horiz, size: 20),
                           onSelected: (value) async {
                             if (value == 'lock') {
-                              await toggleNoteLock(note);
+                              await toggleNoteLock(note.id);
                             } else if (value == 'readonly') {
                               store.setReadOnly(note.id, !note.isReadOnly);
                             } else if (value == 'export') {
-                              await exportNote(note);
+                              await exportNote(note.id);
                             } else if (value == 'delete') {
-                              await confirmDeleteNote(note);
+                              await confirmDeleteNote(note.id);
                             }
                           },
                           itemBuilder: (context) => [
@@ -1288,7 +1289,7 @@ class _HomePageState extends State<HomePage> {
                             ),
                           ],
                         ),
-                        onTap: () => openNote(note),
+                        onTap: () => openNote(note.id),
                       ),
                     );
                   },
@@ -1394,9 +1395,8 @@ class _HomePageState extends State<HomePage> {
   }
 
   Widget _buildEditor({required bool showBack}) {
-    final note = store.database.notes
-        .where((item) => item.id == selectedNoteId)
-        .firstOrNull;
+    final note =
+        selectedNoteId == null ? null : store.noteById(selectedNoteId!);
     if (note == null) {
       return _emptyState(
         icon: Icons.edit_note_outlined,
@@ -1421,7 +1421,7 @@ class _HomePageState extends State<HomePage> {
       onManagePassword: managePassword,
       showBack: showBack,
       onBack: closeNote,
-      onToggleLock: () => toggleNoteLock(note),
+      onToggleLock: () => toggleNoteLock(note.id),
       onDeleted: () {
         setState(() {
           unlockedNoteIds.remove(note.id);
@@ -1429,7 +1429,7 @@ class _HomePageState extends State<HomePage> {
         });
         _showMessage('笔记已删除');
       },
-      onExport: () => exportNote(note, skipLockCheck: true),
+      onExport: () => exportNote(note.id, skipLockCheck: true),
       onOpenNote: (noteId) {
         setState(() {
           unlockedNoteIds.clear();
@@ -1439,7 +1439,9 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  Future<void> confirmDeleteNote(Note note) async {
+  Future<void> confirmDeleteNote(String noteId) async {
+    final note = store.noteById(noteId);
+    if (note == null) return;
     if (note.isLocked && !await _confirmLockedAccess(note, action: '删除')) {
       return;
     }
@@ -1705,10 +1707,7 @@ class _NoteEditorState extends State<NoteEditor> {
       }
       final snippet = insertNoteImages(contentController, picked.references);
       if (snippet.isEmpty) return;
-      final latest = widget.store.database.notes
-              .where((item) => item.id == widget.note.id)
-              .firstOrNull ??
-          widget.note;
+      final latest = widget.store.noteById(widget.note.id) ?? widget.note;
       widget.store.updateNote(
         latest,
         title: titleController.text,
@@ -2021,10 +2020,7 @@ class _NoteEditorState extends State<NoteEditor> {
   }
 
   void _toggleEditing() {
-    final note = widget.store.database.notes
-            .where((item) => item.id == widget.note.id)
-            .firstOrNull ??
-        widget.note;
+    final note = widget.store.noteById(widget.note.id) ?? widget.note;
     final next = !_isEditing;
     if (!next) {
       // 退出编辑前把挂起的修改和派生数据立即落定。
@@ -2038,10 +2034,7 @@ class _NoteEditorState extends State<NoteEditor> {
   }
 
   Future<void> _translate() async {
-    final note = widget.store.database.notes
-            .where((item) => item.id == widget.note.id)
-            .firstOrNull ??
-        widget.note;
+    final note = widget.store.noteById(widget.note.id) ?? widget.note;
     final source = contentController.text;
     if (source.trim().isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -2351,11 +2344,8 @@ class _NoteEditorState extends State<NoteEditor> {
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
-    final note = widget.store.database.notes
-            .where((item) => item.id == widget.note.id)
-            .firstOrNull ??
-        widget.note;
-    final folders = widget.store.database.folders;
+    final note = widget.store.noteById(widget.note.id) ?? widget.note;
+    final folders = widget.store.folders;
     final folderName = folders
             .where((folder) => folder.id == note.folderId)
             .map((folder) => folder.name)

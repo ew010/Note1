@@ -29,6 +29,25 @@ import 'package:simple_note/wechat_import.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  var dbCounter = 0;
+  String? testDbPath;
+
+  setUp(() {
+    testDbPath =
+        '${Directory.systemTemp.path}/simple_note_test_${DateTime.now().microsecondsSinceEpoch}_${dbCounter++}.sqlite';
+  });
+
+  tearDown(() {
+    if (testDbPath == null) return;
+    for (final suffix in ['', '-wal', '-shm']) {
+      try {
+        File('$testDbPath$suffix').deleteSync();
+      } catch (_) {}
+    }
+  });
+
+  Future<NoteStore> loadTestStore() => NoteStore.load(databasePath: testDbPath);
+
   TranslationTask simpleTask(
     Future<TranslationResult> Function(
       String text, {
@@ -69,7 +88,7 @@ void main() {
 
   test('文件夹、只读与备份导入导出工作正常', () async {
     SharedPreferences.setMockInitialValues({});
-    final store = await NoteStore.load();
+    final store = await loadTestStore();
     final folder = store.addFolder('测试文件夹');
     final note = store.createNote(folderId: folder.id);
     expect(note.isReadOnly, isTrue);
@@ -78,7 +97,7 @@ void main() {
     store.setLocked(note.id, true);
 
     final exported = store.exportJson();
-    final imported = await NoteStore.load();
+    final imported = await loadTestStore();
     await imported.importJson(exported, replace: true);
 
     final restoredNote =
@@ -117,7 +136,7 @@ void main() {
 
   test('Markdown 批量导入到指定文件夹', () async {
     SharedPreferences.setMockInitialValues({});
-    final store = await NoteStore.load();
+    final store = await loadTestStore();
     final folder = store.addFolder('Markdown');
 
     final imported = store.importMarkdown(
@@ -177,7 +196,7 @@ void main() {
 
   testWidgets('笔记默认只读，手动切换编辑完成后恢复只读', (tester) async {
     SharedPreferences.setMockInitialValues({});
-    final store = await NoteStore.load();
+    final store = await loadTestStore();
     final passwordService = await PasswordService.load();
     // 模拟旧版本中处于可编辑状态的笔记，打开时也应自动进入只读预览。
     store.setReadOnly(store.database.notes.first.id, false);
@@ -230,7 +249,7 @@ void main() {
 
   testWidgets('选中文件夹后可导出该文件夹 Markdown', (tester) async {
     SharedPreferences.setMockInitialValues({});
-    final store = await NoteStore.load();
+    final store = await loadTestStore();
     final passwordService = await PasswordService.load();
     await tester.pumpWidget(
       SimpleNoteApp(store: store, passwordService: passwordService),
@@ -250,7 +269,7 @@ void main() {
 
   testWidgets('上锁笔记隐藏摘要并需要密码才能打开', (tester) async {
     SharedPreferences.setMockInitialValues({});
-    final store = await NoteStore.load();
+    final store = await loadTestStore();
     final passwordService = await PasswordService.load();
     await tester.pumpWidget(
       SimpleNoteApp(store: store, passwordService: passwordService),
@@ -383,7 +402,7 @@ void main() {
 
   testWidgets('公众号导入对话框校验链接格式', (tester) async {
     SharedPreferences.setMockInitialValues({});
-    final store = await NoteStore.load();
+    final store = await loadTestStore();
     final passwordService = await PasswordService.load();
     await tester.pumpWidget(
       SimpleNoteApp(store: store, passwordService: passwordService),
@@ -815,7 +834,7 @@ void main() {
 
   testWidgets('应用支持切换深色模式并持久化偏好', (tester) async {
     SharedPreferences.setMockInitialValues({});
-    final store = await NoteStore.load();
+    final store = await loadTestStore();
     final passwordService = await PasswordService.load();
     await tester.pumpWidget(
       SimpleNoteApp(store: store, passwordService: passwordService),
@@ -880,7 +899,7 @@ void main() {
 
   testWidgets('点击文档目录中的标题可跳转到对应正文位置', (tester) async {
     SharedPreferences.setMockInitialValues({});
-    final store = await NoteStore.load();
+    final store = await loadTestStore();
     final passwordService = await PasswordService.load();
     final filler = List.filled(45, '这里是用于测试滚动定位的正文段落。').join('\n\n');
     final note = store.createNote();
@@ -945,7 +964,7 @@ void main() {
 
   testWidgets('所见即所得实时渲染 Markdown，并支持格式化快捷键', (tester) async {
     SharedPreferences.setMockInitialValues({});
-    final store = await NoteStore.load();
+    final store = await loadTestStore();
     final passwordService = await PasswordService.load();
     final note = store.createNote();
     store.updateNote(
@@ -1001,7 +1020,7 @@ void main() {
 
   testWidgets('可以调节正文字号并同时作用于预览与编辑', (tester) async {
     SharedPreferences.setMockInitialValues({});
-    final store = await NoteStore.load();
+    final store = await loadTestStore();
     final passwordService = await PasswordService.load();
     final note = store.createNote();
     store.updateNote(note, title: '字号测试', content: '# 大标题\n\n正文内容');
@@ -1083,7 +1102,7 @@ void main() {
 
   testWidgets('长文档预览分段渲染并可从目录跳转到未加载标题', (tester) async {
     SharedPreferences.setMockInitialValues({});
-    final store = await NoteStore.load();
+    final store = await loadTestStore();
     final passwordService = await PasswordService.load();
     final buffer = StringBuffer();
     for (var i = 1; i <= 6; i++) {
@@ -1120,7 +1139,7 @@ void main() {
     addTearDown(tester.binding.window.clearPhysicalSizeTestValue);
     addTearDown(tester.binding.window.clearDevicePixelRatioTestValue);
 
-    final store = await NoteStore.load();
+    final store = await loadTestStore();
     final passwordService = await PasswordService.load();
     final note = store.createNote();
     store.updateNote(note, title: '窄屏测试', content: '# 正文标题\n\n内容');
@@ -1310,7 +1329,7 @@ void main() {
     );
 
     SharedPreferences.setMockInitialValues({});
-    final store = await NoteStore.load();
+    final store = await loadTestStore();
     final passwordService = await PasswordService.load();
     final note = store.createNote();
     store.updateNote(
@@ -1338,7 +1357,7 @@ void main() {
 
   testWidgets('顶部多标签可切换不同笔记并逐个关闭', (tester) async {
     SharedPreferences.setMockInitialValues({});
-    final store = await NoteStore.load();
+    final store = await loadTestStore();
     final passwordService = await PasswordService.load();
     final first = store.createNote();
     store.updateNote(
@@ -1397,6 +1416,91 @@ void main() {
     expect(find.byKey(const Key('note-tab-bar')), findsNothing);
     expect(find.text('标签一'), findsOneWidget);
 
+    store.dispose();
+  });
+
+  test('旧版 SharedPreferences 数据自动迁移到 SQLite 且不会重复覆盖', () async {
+    final legacy = NoteDatabase(
+      folders: [NoteFolder(id: 'legacy-folder', name: '旧文件夹')],
+      notes: [
+        Note(
+          id: 'legacy-note',
+          title: '旧笔记',
+          content: '旧正文内容',
+          folderId: 'legacy-folder',
+          isReadOnly: false,
+          isLocked: true,
+        ),
+      ],
+    );
+    SharedPreferences.setMockInitialValues({
+      NoteStore.storageKey: jsonEncode(legacy.toJson()),
+    });
+    final store = await loadTestStore();
+    expect(store.folders.map((folder) => folder.name), contains('旧文件夹'));
+    final migrated = store.noteById('legacy-note');
+    expect(migrated, isNotNull);
+    expect(migrated!.title, '旧笔记');
+    expect(migrated.content, '旧正文内容');
+    expect(migrated.isReadOnly, isFalse);
+    expect(migrated.isLocked, isTrue);
+    expect(store.searchNoteIds('旧笔记'), contains('legacy-note'));
+
+    store.updateNote(migrated, title: '修改后的旧笔记', content: '新正文内容');
+    store.dispose();
+
+    final reopened = await loadTestStore();
+    expect(reopened.noteById('legacy-note')?.title, '修改后的旧笔记');
+    expect(reopened.noteById('legacy-note')?.content, '新正文内容');
+    expect(reopened.exportJson(), contains('新正文内容'));
+    reopened.dispose();
+  });
+
+  test('SQLite 搜索正确处理通配符与锁定笔记正文', () async {
+    SharedPreferences.setMockInitialValues({});
+    final store = await loadTestStore();
+    final note = store.createNote();
+    store.updateNote(note, title: '标题 100% 特殊', content: '包含 % 与 _ 通配符');
+    final locked = store.createNote();
+    store.updateNote(locked, title: '锁定的标题', content: '机密正文内容');
+    store.setLocked(locked.id, true);
+
+    expect(store.searchNoteIds('100%'), contains(note.id));
+    expect(store.searchNoteIds('通配符'), contains(note.id));
+    expect(store.searchNoteIds('机密正文内容'), isNot(contains(locked.id)));
+    expect(store.searchNoteIds('锁定的标题'), contains(locked.id));
+
+    store.dispose();
+  });
+
+  test('SQLite 支持数千篇笔记的批量导入、搜索与增量更新', () async {
+    SharedPreferences.setMockInitialValues({});
+    final store = await loadTestStore();
+    final drafts = List.generate(
+      3000,
+      (index) => MarkdownDraft(
+        sourceName: 'batch_$index.md',
+        title: '批量笔记 $index',
+        content: '# 批量笔记 $index\n\n这是第 $index 篇笔记的正文内容。',
+      ),
+    );
+    final importWatch = Stopwatch()..start();
+    store.importMarkdown(drafts);
+    final importMs = importWatch.elapsedMilliseconds;
+
+    expect(store.noteMetas().length, greaterThanOrEqualTo(3000));
+    expect(store.noteMetas().first.preview.length,
+        lessThanOrEqualTo(NoteStore.previewChars));
+
+    final searchWatch = Stopwatch()..start();
+    final hits = store.searchNoteIds('第 2999 篇笔记');
+    final searchMs = searchWatch.elapsedMilliseconds;
+    expect(hits.length, 1);
+    final hitNote = store.noteById(hits.first);
+    expect(hitNote?.title, '批量笔记 2999');
+
+    expect(importMs, lessThan(30000));
+    expect(searchMs, lessThan(5000));
     store.dispose();
   });
 }
