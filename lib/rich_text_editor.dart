@@ -60,10 +60,10 @@ class RichCanvasStyle {
 
 /// 富文本正文流中的内联图片。
 ///
-/// 图片按正文宽度自适应显示为清晰大图，配合 PlaceholderAlignment.top 让图片
-/// 从行顶向下撑开行高，绝不向上溢出遮挡工具栏；解码尺寸按缩略图上限控制，
-/// 兼顾清晰度与 Android 9 等低内存设备的性能。
-class RichInlineImageView extends StatelessWidget {
+/// 先读取原图真实宽高比，再按等比规则算出目标显示尺寸；解码时只传 cacheWidth，
+/// 让 Skia 按原比例推导解码高度，绝不把横图、竖图压成固定比例。
+/// 配合 PlaceholderAlignment.top 从行顶向下撑开行高，不会遮挡上方工具栏。
+class RichInlineImageView extends StatefulWidget {
   const RichInlineImageView({
     Key? key,
     required this.image,
@@ -75,11 +75,97 @@ class RichInlineImageView extends StatelessWidget {
   static const double maxBoxWidth = 420;
   static const double minBoxWidth = 160;
   static const double maxBoxHeight = 280;
+  static final Map<String, double> aspectRatioCache = <String, double>{};
 
   final RichInlineImage image;
   final AppPalette palette;
   final String? imageDirectory;
   final VoidCallback? onRemove;
+
+  /// 按原图宽高比等比计算显示尺寸，绝不为凑最小宽度而拉伸变形。
+  static Size fitSize(double maxWidth, double aspectRatio) {
+    final ratio = aspectRatio > 0 ? aspectRatio : 1.0;
+    var width = maxWidth;
+    var height = width / ratio;
+    if (height > maxBoxHeight) {
+      height = maxBoxHeight;
+      width = height * ratio;
+    }
+    return Size(width, height);
+  }
+
+  @override
+  State<RichInlineImageView> createState() => _RichInlineImageViewState();
+}
+
+class _RichInlineImageViewState extends State<RichInlineImageView> {
+  static final Map<String, Uint8List> _decodedDataCache = <String, Uint8List>{};
+
+  ImageStream? _imageStream;
+  ImageStreamListener? _listener;
+  String? _cacheKey;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadAspectRatio();
+  }
+
+  @override
+  void didUpdateWidget(covariant RichInlineImageView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.image.ref != widget.image.ref ||
+        oldWidget.imageDirectory != widget.imageDirectory) {
+      _loadAspectRatio();
+    }
+  }
+
+  @override
+  void dispose() {
+    if (_listener != null) _imageStream?.removeListener(_listener!);
+    super.dispose();
+  }
+
+  ImageProvider? _providerOf(String src) {
+    final lower = src.toLowerCase();
+    if (lower.startsWith('http://') || lower.startsWith('https://')) {
+      return NetworkImage(src);
+    }
+    if (lower.startsWith('data:')) {
+      final bytes = _decodeDataImage(src);
+      return bytes == null ? null : MemoryImage(bytes);
+    }
+    final path = NoteImageStore.resolveImagePath(
+      src,
+      directory: widget.imageDirectory,
+    );
+    return (path != null && File(path).existsSync())
+        ? FileImage(File(path))
+        : null;
+  }
+
+  void _loadAspectRatio() {
+    if (_listener != null) _imageStream?.removeListener(_listener!);
+    _listener = null;
+    final src = widget.image.ref.trim();
+    final provider = _providerOf(src);
+    final key = '${widget.imageDirectory ?? ''}::$src';
+    _cacheKey = key;
+    if (provider == null ||
+        RichInlineImageView.aspectRatioCache.containsKey(key)) {
+      return;
+    }
+    final listener = ImageStreamListener((info, _) {
+      final img = info.image;
+      if (img.width <= 0 || img.height <= 0 || !mounted) return;
+      if (RichInlineImageView.aspectRatioCache.containsKey(key)) return;
+      setState(() => RichInlineImageView.aspectRatioCache[key] =
+          img.width / img.height);
+    });
+    _listener = listener;
+    _imageStream = provider.resolve(ImageConfiguration.empty)
+      ..addListener(listener);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -88,30 +174,32 @@ class RichInlineImageView extends StatelessWidget {
         final available = constraints.maxWidth.isFinite && constraints.maxWidth > 0
             ? constraints.maxWidth
             : 320.0;
-        final width = available.clamp(minBoxWidth, maxBoxWidth);
-        final height = (width * 0.68).clamp(140.0, maxBoxHeight);
-        // 解码尺寸比显示尺寸略高以兼顾清晰度，避免把原尺寸大图完整解码进内存。
-        final cacheWidth = (width * 2).round();
-        final cacheHeight = (height * 2).round();
-        return SizedBox(
-          width: width,
-          height: height,
-          child: _buildContent(cacheWidth, cacheHeight),
+        final maxWidth = available.clamp(
+          RichInlineImageView.minBoxWidth,
+          RichInlineImageView.maxBoxWidth,
         );
+        final ratio =
+            RichInlineImageView.aspectRatioCache[_cacheKey] ?? 1.0;
+        final size = RichInlineImageView.fitSize(maxWidth, ratio);
+        // 只限制解码宽度：同时传 cacheWidth 与 cacheHeight 会让 Skia
+        // 把原图强行拉伸成指定像素尺寸，BoxFit.contain 也无法还原。
+        final cacheWidth = (size.width * 2).round();
+        return _buildContent(cacheWidth, size);
       },
     );
   }
 
-  Widget _buildContent(int cacheWidth, int cacheHeight) {
-    final src = image.ref.trim();
+  Widget _buildContent(int cacheWidth, Size size) {
+    final src = widget.image.ref.trim();
     final lower = src.toLowerCase();
     Widget content;
     if (lower.startsWith('http://') || lower.startsWith('https://')) {
       content = Image.network(
         src,
+        width: size.width,
+        height: size.height,
         fit: BoxFit.contain,
         cacheWidth: cacheWidth,
-        cacheHeight: cacheHeight,
         errorBuilder: (_, __, ___) => _broken(),
       );
     } else if (lower.startsWith('data:')) {
@@ -120,22 +208,24 @@ class RichInlineImageView extends StatelessWidget {
           ? _broken()
           : Image.memory(
               bytes,
+              width: size.width,
+              height: size.height,
               fit: BoxFit.contain,
               cacheWidth: cacheWidth,
-              cacheHeight: cacheHeight,
               errorBuilder: (_, __, ___) => _broken(),
             );
     } else {
       final path = NoteImageStore.resolveImagePath(
         src,
-        directory: imageDirectory,
+        directory: widget.imageDirectory,
       );
       content = (path != null && File(path).existsSync())
           ? Image.file(
               File(path),
+              width: size.width,
+              height: size.height,
               fit: BoxFit.contain,
               cacheWidth: cacheWidth,
-              cacheHeight: cacheHeight,
               errorBuilder: (_, __, ___) => _broken(),
             )
           : _broken();
@@ -144,21 +234,23 @@ class RichInlineImageView extends StatelessWidget {
       clipBehavior: Clip.antiAlias,
       children: [
         Container(
+          width: size.width,
+          height: size.height,
           decoration: BoxDecoration(
-            color: palette.surface,
-            border: Border.all(color: palette.divider),
+            color: widget.palette.surface,
+            border: Border.all(color: widget.palette.divider),
             borderRadius: BorderRadius.circular(8),
           ),
           clipBehavior: Clip.antiAlias,
           child: Center(child: content),
         ),
-        if (onRemove != null)
+        if (widget.onRemove != null)
           Positioned(
             right: 4,
             top: 4,
             child: InkWell(
               key: const Key('remove-inline-image'),
-              onTap: onRemove,
+              onTap: widget.onRemove,
               child: Container(
                 width: 26,
                 height: 26,
@@ -177,10 +269,8 @@ class RichInlineImageView extends StatelessWidget {
   Widget _broken() => Icon(
         Icons.broken_image_outlined,
         size: 20,
-        color: palette.textSecondary,
+        color: widget.palette.textSecondary,
       );
-
-  static final Map<String, Uint8List> _decodedDataCache = <String, Uint8List>{};
 
   static Uint8List? _decodeDataImage(String src) {
     final cached = _decodedDataCache[src];

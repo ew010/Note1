@@ -2597,6 +2597,15 @@ void main() {
 
       store.dispose();
     });
+
+    test('富文本内联图片按原图宽高比等比缩放，横图竖图都不变形', () {
+      for (final ratio in [4.0, 2.0, 1.0, 0.5, 1.0 / 3]) {
+        final size = RichInlineImageView.fitSize(320, ratio);
+        expect(size.width / size.height, closeTo(ratio, 0.01));
+        expect(size.width, lessThanOrEqualTo(RichInlineImageView.maxBoxWidth));
+        expect(size.height, lessThanOrEqualTo(RichInlineImageView.maxBoxHeight));
+      }
+    });
   });
 }
 
