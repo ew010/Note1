@@ -376,11 +376,42 @@ class RichTextEditorState extends State<RichTextEditor> {
   List<_BlockState> _blocks = <_BlockState>[];
   int _focusedIndex = -1;
 
+  /// 解析块，并保证存在可输入的正文块。
+  ///
+  /// 空笔记如果没有任何块，编辑器只会显示提示文字而没有输入框；
+  /// 块末尾按回车产生的空行也会被 [parseRichBlocks] 忽略，导致无法换行分段。
+  /// 这两种情况都补一个空段落块，序列化时保持原文不变。
+  List<RichBlock> _parseBlocks(String source) {
+    final blocks = parseRichBlocks(source);
+    if (blocks.isEmpty) {
+      blocks.add(const RichBlock(
+        kind: RichBlockKind.paragraph,
+        text: '',
+        start: 0,
+        end: 0,
+      ));
+      return blocks;
+    }
+    final last = blocks.last;
+    if (last.end < source.length) {
+      final trailing = source.substring(last.end);
+      if (trailing.trim().isEmpty) {
+        blocks.add(RichBlock(
+          kind: RichBlockKind.paragraph,
+          text: '',
+          start: source.length,
+          end: source.length,
+        ));
+      }
+    }
+    return blocks;
+  }
+
   @override
   void initState() {
     super.initState();
     _source = widget.value;
-    _rebuildStates(parseRichBlocks(_source));
+    _rebuildStates(_parseBlocks(_source));
   }
 
   @override
@@ -392,7 +423,7 @@ class RichTextEditorState extends State<RichTextEditor> {
           ? _blocks[hadFocus].controller.selection
           : null;
       _source = widget.value;
-      _rebuildStates(parseRichBlocks(_source));
+      _rebuildStates(_parseBlocks(_source));
       if (hadFocus >= 0 && hadFocus < _blocks.length) {
         _focusedIndex = hadFocus;
         if (hadSelection != null && _blocks[hadFocus].block.isTextEditable) {
@@ -485,7 +516,7 @@ class RichTextEditorState extends State<RichTextEditor> {
         ? _blocks[target].controller.selection
         : null;
     _source = nextSource;
-    _rebuildStates(parseRichBlocks(nextSource));
+    _rebuildStates(_parseBlocks(nextSource));
     if (target >= 0 && target < _blocks.length) {
       final block = _blocks[target];
       if (block.block.isTextEditable) {
@@ -752,8 +783,12 @@ class RichTextEditorState extends State<RichTextEditor> {
       maxLines: null,
       keyboardType: TextInputType.multiline,
       style: style,
-      decoration: const InputDecoration(
-        hintText: '输入内容…',
+      decoration: InputDecoration(
+        hintText: _blocks.length == 1 &&
+                block.kind == RichBlockKind.paragraph &&
+                block.text.isEmpty
+            ? '开始输入正文，富文本模式支持直接插入图片…'
+            : '输入内容…',
         border: InputBorder.none,
         filled: false,
         contentPadding: EdgeInsets.zero,
@@ -884,23 +919,12 @@ class RichTextEditorState extends State<RichTextEditor> {
               child: _buildToolbar(),
             ),
             Expanded(
-              child: _blocks.isEmpty
-                  ? Padding(
-                      padding: const EdgeInsets.all(24),
-                      child: Text(
-                        '开始输入正文，富文本模式支持直接插入图片…',
-                        style: TextStyle(
-                          fontSize: 14 * widget.scale,
-                          color: widget.palette.textMuted,
-                        ),
-                      ),
-                    )
-                  : ListView.builder(
-                      controller: widget.scrollController,
-                      padding: const EdgeInsets.fromLTRB(24, 16, 24, 32),
-                      itemCount: _blocks.length,
-                      itemBuilder: (context, index) => _buildBlock(index),
-                    ),
+              child: ListView.builder(
+                controller: widget.scrollController,
+                padding: const EdgeInsets.fromLTRB(24, 16, 24, 32),
+                itemCount: _blocks.length,
+                itemBuilder: (context, index) => _buildBlock(index),
+              ),
             ),
           ],
         ),

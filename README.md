@@ -2,7 +2,7 @@
 
 一款**离线优先、无需账号、无服务器**的 Markdown 笔记应用，支持 **Android / Windows / macOS** 三端，基于 Flutter 3.0.x（Dart 2.17）构建。
 
-当前版本：**1.23.0（versionCode 27）** · 仓库：<https://github.com/ew010/Note1>
+当前版本：**1.23.1（versionCode 28）** · 仓库：<https://github.com/ew010/Note1>
 
 所有笔记默认保存在本机 SQLite 数据库中；只有当你主动使用「翻译」或「导入公众号文章」时才会发起网络请求。
 
@@ -256,7 +256,7 @@ simple_note/
 │   ├── wechat_import.dart        公众号链接提取、HTML 抓取与 Markdown 转换
 │   └── wechat_import_dialog.dart 公众号导入弹窗
 ├── test/
-│   └── widget_test.dart          48 项单元与 Widget 测试
+│   └── widget_test.dart          52 项单元与 Widget 测试
 ├── android/                      Android 工程（包名 com.localnote.simple_note，INTERNET 权限）
 ├── windows/                      Windows 工程（含 runner/sqlite3.dll 与 CMake 安装规则）
 ├── macos/                        macOS 工程（Podfile、entitlements、构建脚本）
@@ -351,12 +351,12 @@ CI 兼容性处理：
 ### 发布新版本
 
 ```bash
-# 1. 更新 pubspec.yaml 的 version（如 1.23.0+27）
+# 1. 更新 pubspec.yaml 的 version（如 1.23.1+28）
 # 2. 同步 README.md 与 windows/runner/Runner.rc 中的版本号
-git add -A && git commit -m "发布 v1.23.0"
-git tag v1.23.0
+git add -A && git commit -m "发布 v1.23.1"
+git tag v1.23.1
 git push origin main
-git push origin v1.23.0
+git push origin v1.23.1
 ```
 
 > 如果新版 macOS runner 的 Xcode 与 Flutter 3.0.0 不兼容，可在 workflow 中调整 `FLUTTER_VERSION` 或固定 `macos-latest` 的运行器版本。
@@ -386,7 +386,7 @@ git push origin v1.23.0
 
 ## 测试
 
-`test/widget_test.dart` 包含 **48 项**自动化测试，覆盖：
+`test/widget_test.dart` 包含 **52 项**自动化测试，覆盖：
 
 - 文件夹与笔记 CRUD、搜索（含特殊字符与上锁笔记）、旧版 SharedPreferences 数据迁移；
 - SQLite 3000 篇笔记批量导入、搜索与增量更新、旧表 `format` 列补齐；

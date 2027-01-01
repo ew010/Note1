@@ -1836,6 +1836,123 @@ void main() {
 
       store.dispose();
     });
+
+    testWidgets('空正文的富文本笔记提供输入框，可正常输入、保存与继续编辑',
+        (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final store = await loadTestStore();
+      final passwordService = await PasswordService.load();
+      await tester.pumpWidget(
+        SimpleNoteApp(store: store, passwordService: passwordService),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byTooltip('新建笔记'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('富文本格式'));
+      await tester.pumpAndSettle();
+      final note = store.noteMetas().first;
+      expect(store.noteById(note.id)?.content, '');
+
+      await tester.tap(find.byTooltip('编辑'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('rich-block-0')), findsOneWidget);
+      expect(find.byType(TextField), findsWidgets);
+
+      await tester.enterText(
+        find.byKey(const Key('rich-block-0')),
+        '第一篇富文本正文',
+      );
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pumpAndSettle();
+      expect(store.noteById(note.id)?.content, contains('第一篇富文本正文'));
+
+      await tester.tap(find.byTooltip('完成编辑'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('第一篇富文本正文'), findsOneWidget);
+
+      await tester.tap(find.byTooltip('编辑'));
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const Key('rich-block-0')))
+            .controller
+            ?.text,
+        '第一篇富文本正文',
+      );
+
+      store.dispose();
+    });
+
+    testWidgets('空正文的富文本笔记可直接插入图片块', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final store = await loadTestStore();
+      final passwordService = await PasswordService.load();
+      await tester.pumpWidget(
+        SimpleNoteApp(store: store, passwordService: passwordService),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byTooltip('新建笔记'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('富文本格式'));
+      await tester.pumpAndSettle();
+      final note = store.noteMetas().first;
+
+      await tester.tap(find.byTooltip('编辑'));
+      await tester.pumpAndSettle();
+      final richState =
+          tester.state<RichTextEditorState>(find.byType(RichTextEditor));
+      expect(richState.insertImages(['images/img_empty.png']), 1);
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pumpAndSettle();
+      expect(
+        store.noteById(note.id)?.content,
+        contains('![图片](images/img_empty.png)'),
+      );
+      expect(find.byType(NoteImage), findsOneWidget);
+
+      store.dispose();
+    });
+
+    testWidgets('富文本笔记回车换行后可继续输入且内容不丢失', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final store = await loadTestStore();
+      final passwordService = await PasswordService.load();
+      final note = store.createNote(format: NoteFormat.rich);
+      await tester.pumpWidget(
+        SimpleNoteApp(store: store, passwordService: passwordService),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('未命名笔记'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('编辑'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('rich-block-0')));
+      await tester.enterText(find.byKey(const Key('rich-block-0')), '第一段');
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pumpAndSettle();
+      // 模拟输入法在行尾插入换行（软键盘换行直接写入 TextEditingValue）。
+      final firstController = tester
+          .widget<TextField>(find.byKey(const Key('rich-block-0')))
+          .controller!;
+      firstController.value = firstController.value.copyWith(
+        text: '第一段\n',
+        selection: const TextSelection.collapsed(offset: 4),
+      );
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('rich-block-1')), findsOneWidget);
+      await tester.enterText(find.byKey(const Key('rich-block-1')), '第二段');
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pumpAndSettle();
+      expect(store.noteById(note.id)?.content, contains('第一段'));
+      expect(store.noteById(note.id)?.content, contains('第二段'));
+
+      store.dispose();
+    });
   });
 }
 
