@@ -5,6 +5,7 @@
 ## 功能概览
 
 - 文件夹管理、笔记搜索、只读预览与源码编辑（只读即所见即所得，编辑即 Markdown 源码）
+- **多标签页**：上方标签栏可同时打开多篇笔记并快速切换、单独关闭（最多 12 个标签）
 - 上锁笔记 + 解锁密码；打开笔记默认只读
 - 导入 Markdown、导入公众号文章、谷歌翻译（支持暂停与断点续翻）
 - 文档目录跳转、Markdown 格式化工具栏与快捷键、字号调节
@@ -52,14 +53,14 @@ bash macos/build_macos.sh
 工作流文件位于 `.github/workflows/build.yml`：
 
 - `push` / `pull_request` / 手动触发：运行 `flutter analyze`、`flutter test`，并分别构建 Android APK、Windows x64 便携包、macOS 应用，产物上传为 Actions Artifacts。
-- 推送形如 `v1.18.1` 的标签时：额外创建一个 GitHub Release，并附带上述三个平台的产物。
+- 推送形如 `v1.19.0` 的标签时：额外创建一个 GitHub Release，并附带上述三个平台的产物。
 - Flutter 版本由 workflow 顶部的 `FLUTTER_VERSION` 指定（当前为 `3.0.0`）。如果后续升级依赖或调整了 SDK 要求，可修改该值。
 - macOS 产物为未签名的 `.app`，首次打开需在“系统设置 → 隐私与安全性”中放行，或在 Finder 中右键选择“打开”。
 
 ### 发布新版本
 
 ```bash
-git tag v1.18.1
+git tag v1.19.0
 git push origin v1.18.0
 ```
 

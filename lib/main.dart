@@ -166,9 +166,14 @@ class HomePage extends StatefulWidget {
 class _HomePageState extends State<HomePage> {
   String selectedFolderKey = allNotesKey;
   String? selectedNoteId;
+
+  /// 顶部多标签页中打开的笔记，按打开顺序排列；selectedNoteId 为当前标签。
+  final List<String> openNoteIds = <String>[];
   String searchQuery = '';
   final searchController = TextEditingController();
   final Set<String> unlockedNoteIds = <String>{};
+
+  static const maxOpenTabs = 12;
 
   NoteStore get store => widget.store;
   PasswordService get passwordService => widget.passwordService;
@@ -180,7 +185,57 @@ class _HomePageState extends State<HomePage> {
   }
 
   void _onStoreChanged() {
-    if (mounted) setState(() {});
+    if (mounted) setState(() => _pruneTabs());
+  }
+
+  Note? _noteById(String id) {
+    for (final note in store.database.notes) {
+      if (note.id == id) return note;
+    }
+    return null;
+  }
+
+  /// 笔记被删除或数据被替换后，清理失效标签并保持当前标签有效。
+  void _pruneTabs() {
+    final valid = store.database.notes.map((note) => note.id).toSet();
+    openNoteIds.removeWhere((id) => !valid.contains(id));
+    unlockedNoteIds.removeWhere((id) => !valid.contains(id));
+    if (openNoteIds.isEmpty) {
+      selectedNoteId = null;
+    } else if (selectedNoteId == null ||
+        !openNoteIds.contains(selectedNoteId)) {
+      selectedNoteId = openNoteIds.last;
+    }
+  }
+
+  /// 在顶部标签栏中打开或切换到指定笔记。
+  void _activateTab(String noteId) {
+    if (_noteById(noteId) == null) return;
+    if (!openNoteIds.contains(noteId)) {
+      openNoteIds.add(noteId);
+      while (openNoteIds.length > maxOpenTabs) {
+        final removed = openNoteIds.removeAt(0);
+        unlockedNoteIds.remove(removed);
+      }
+    }
+    selectedNoteId = noteId;
+  }
+
+  void closeTab(String noteId) {
+    final index = openNoteIds.indexOf(noteId);
+    if (index < 0) return;
+    setState(() {
+      openNoteIds.removeAt(index);
+      unlockedNoteIds.remove(noteId);
+      if (selectedNoteId == noteId) {
+        if (openNoteIds.isEmpty) {
+          selectedNoteId = null;
+        } else {
+          final next = index < openNoteIds.length ? index : index - 1;
+          selectedNoteId = openNoteIds[next.clamp(0, openNoteIds.length - 1)];
+        }
+      }
+    });
   }
 
   @override
@@ -214,6 +269,7 @@ class _HomePageState extends State<HomePage> {
     });
   }
 
+  /// 返回笔记列表，保留已打开的标签以便快速切回。
   void closeNote() {
     setState(() {
       selectedNoteId = null;
@@ -225,7 +281,7 @@ class _HomePageState extends State<HomePage> {
     final note = store.createNote(folderId: currentFolderId);
     setState(() {
       unlockedNoteIds.clear();
-      selectedNoteId = note.id;
+      _activateTab(note.id);
     });
   }
 
@@ -435,7 +491,7 @@ class _HomePageState extends State<HomePage> {
     setState(() {
       unlockedNoteIds.clear();
       if (note.isLocked) unlockedNoteIds.add(note.id);
-      selectedNoteId = note.id;
+      _activateTab(note.id);
     });
   }
 
@@ -641,7 +697,14 @@ class _HomePageState extends State<HomePage> {
               const VerticalDivider(width: 1),
               SizedBox(width: 366, child: _buildNoteList()),
               const VerticalDivider(width: 1),
-              Expanded(child: _buildEditor(showBack: false)),
+              Expanded(
+                child: Column(
+                  children: [
+                    _buildNoteTabs(),
+                    Expanded(child: _buildEditor(showBack: false)),
+                  ],
+                ),
+              ),
             ],
           ),
         ),
@@ -657,7 +720,12 @@ class _HomePageState extends State<HomePage> {
               Expanded(
                 child: selectedNoteId == null
                     ? _buildNoteList()
-                    : _buildEditor(showBack: true),
+                    : Column(
+                        children: [
+                          _buildNoteTabs(),
+                          Expanded(child: _buildEditor(showBack: true)),
+                        ],
+                      ),
               ),
             ],
           ),
@@ -762,7 +830,12 @@ class _HomePageState extends State<HomePage> {
       body: SafeArea(
         child: selectedNoteId == null
             ? _buildNoteList()
-            : _buildEditor(showBack: false),
+            : Column(
+                children: [
+                  _buildNoteTabs(),
+                  Expanded(child: _buildEditor(showBack: false)),
+                ],
+              ),
       ),
       floatingActionButton: selectedNoteId == null
           ? FloatingActionButton.extended(
@@ -1010,10 +1083,8 @@ class _HomePageState extends State<HomePage> {
     if (lastCode >= 0xD800 && lastCode <= 0xDBFF) {
       snippet = snippet.substring(0, snippet.length - 1);
     }
-    final normalized = snippet
-        .replaceAll('\n', ' ')
-        .replaceAll('\r', '')
-        .trim();
+    final normalized =
+        snippet.replaceAll('\n', ' ').replaceAll('\r', '').trim();
     return normalized.isEmpty ? '暂无正文' : normalized;
   }
 
@@ -1227,6 +1298,101 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
+  Widget _buildNoteTabs() {
+    final palette = AppPalette.of(context);
+    final tabs = openNoteIds.map(_noteById).whereType<Note>().toList();
+    if (selectedNoteId == null || tabs.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    return Container(
+      key: const Key('note-tab-bar'),
+      height: 44,
+      decoration: BoxDecoration(
+        color: palette.sidebar,
+        border: Border(bottom: BorderSide(color: palette.divider)),
+      ),
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+        itemCount: tabs.length,
+        separatorBuilder: (_, __) => const SizedBox(width: 6),
+        itemBuilder: (context, index) {
+          final note = tabs[index];
+          return _buildNoteTab(
+            note,
+            active: note.id == selectedNoteId,
+            palette: palette,
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildNoteTab(
+    Note note, {
+    required bool active,
+    required AppPalette palette,
+  }) {
+    return Container(
+      key: Key('note-tab-${note.id}'),
+      decoration: BoxDecoration(
+        color: active ? palette.cardSelected : palette.surface,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(
+          color: active ? palette.primarySoftBorder : palette.border,
+        ),
+      ),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(8),
+        onTap: () {
+          if (selectedNoteId != note.id) {
+            setState(() => selectedNoteId = note.id);
+          }
+        },
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(10, 0, 4, 0),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                note.isLocked ? Icons.lock_outline : Icons.description_outlined,
+                size: 14,
+                color: active ? palette.primary : palette.textMuted,
+              ),
+              const SizedBox(width: 6),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 150),
+                child: Text(
+                  note.title.trim().isEmpty ? '未命名笔记' : note.title,
+                  key: Key('note-tab-title-${note.id}'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: active ? FontWeight.w600 : FontWeight.w400,
+                    color:
+                        active ? palette.selectedTitle : palette.textSecondary,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 2),
+              IconButton(
+                key: Key('close-tab-${note.id}'),
+                tooltip: '关闭标签',
+                visualDensity: VisualDensity.compact,
+                padding: EdgeInsets.zero,
+                constraints:
+                    const BoxConstraints.tightFor(width: 24, height: 24),
+                icon: Icon(Icons.close, size: 14, color: palette.textMuted),
+                onPressed: () => closeTab(note.id),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildEditor({required bool showBack}) {
     final note = store.database.notes
         .where((item) => item.id == selectedNoteId)
@@ -1258,8 +1424,8 @@ class _HomePageState extends State<HomePage> {
       onToggleLock: () => toggleNoteLock(note),
       onDeleted: () {
         setState(() {
-          selectedNoteId = null;
           unlockedNoteIds.remove(note.id);
+          _pruneTabs();
         });
         _showMessage('笔记已删除');
       },
@@ -1267,7 +1433,7 @@ class _HomePageState extends State<HomePage> {
       onOpenNote: (noteId) {
         setState(() {
           unlockedNoteIds.clear();
-          selectedNoteId = noteId;
+          _activateTab(noteId);
         });
       },
     );
@@ -1298,10 +1464,10 @@ class _HomePageState extends State<HomePage> {
     );
     if (confirmed != true) return;
     store.deleteNote(note.id);
-    if (selectedNoteId == note.id) {
-      closeNote();
-    }
-    unlockedNoteIds.remove(note.id);
+    setState(() {
+      unlockedNoteIds.remove(note.id);
+      _pruneTabs();
+    });
   }
 
   Widget _emptyState({
@@ -1465,7 +1631,8 @@ class _NoteEditorState extends State<NoteEditor> {
   void _onContentChanged() {
     _scheduleSave();
     _contentDebounce?.cancel();
-    _contentDebounce = Timer(const Duration(milliseconds: 220), _refreshDerived);
+    _contentDebounce =
+        Timer(const Duration(milliseconds: 220), _refreshDerived);
   }
 
   /// 重新提取标题并统计字数：输入过程中防抖执行，避免每次按键扫描全文。
@@ -1476,7 +1643,8 @@ class _NoteEditorState extends State<NoteEditor> {
     final structureChanged = next.length != _headings.length ||
         next.asMap().entries.any((entry) {
           final old = _headings[entry.key];
-          return old.level != entry.value.level || old.title != entry.value.title;
+          return old.level != entry.value.level ||
+              old.title != entry.value.title;
         });
     if (structureChanged) {
       _headings = next;
@@ -1572,10 +1740,10 @@ class _NoteEditorState extends State<NoteEditor> {
         LogicalKeySet(LogicalKeyboardKey.meta, LogicalKeyboardKey.keyI):
             const MarkdownFormatIntent(MarkdownFormat.italic),
         LogicalKeySet(LogicalKeyboardKey.control, LogicalKeyboardKey.shift,
-            LogicalKeyboardKey.keyX):
+                LogicalKeyboardKey.keyX):
             const MarkdownFormatIntent(MarkdownFormat.strikethrough),
         LogicalKeySet(LogicalKeyboardKey.meta, LogicalKeyboardKey.shift,
-            LogicalKeyboardKey.keyX):
+                LogicalKeyboardKey.keyX):
             const MarkdownFormatIntent(MarkdownFormat.strikethrough),
         LogicalKeySet(LogicalKeyboardKey.control, LogicalKeyboardKey.keyE):
             const MarkdownFormatIntent(MarkdownFormat.inlineCode),
@@ -1586,46 +1754,46 @@ class _NoteEditorState extends State<NoteEditor> {
         LogicalKeySet(LogicalKeyboardKey.meta, LogicalKeyboardKey.keyK):
             const MarkdownFormatIntent(MarkdownFormat.link),
         LogicalKeySet(LogicalKeyboardKey.control, LogicalKeyboardKey.shift,
-            LogicalKeyboardKey.keyH):
+                LogicalKeyboardKey.keyH):
             const MarkdownFormatIntent(MarkdownFormat.heading1),
         LogicalKeySet(LogicalKeyboardKey.meta, LogicalKeyboardKey.shift,
-            LogicalKeyboardKey.keyH):
+                LogicalKeyboardKey.keyH):
             const MarkdownFormatIntent(MarkdownFormat.heading1),
         LogicalKeySet(LogicalKeyboardKey.control, LogicalKeyboardKey.alt,
-            LogicalKeyboardKey.digit2):
+                LogicalKeyboardKey.digit2):
             const MarkdownFormatIntent(MarkdownFormat.heading2),
         LogicalKeySet(LogicalKeyboardKey.meta, LogicalKeyboardKey.alt,
-            LogicalKeyboardKey.digit2):
+                LogicalKeyboardKey.digit2):
             const MarkdownFormatIntent(MarkdownFormat.heading2),
         LogicalKeySet(LogicalKeyboardKey.control, LogicalKeyboardKey.alt,
-            LogicalKeyboardKey.digit3):
+                LogicalKeyboardKey.digit3):
             const MarkdownFormatIntent(MarkdownFormat.heading3),
         LogicalKeySet(LogicalKeyboardKey.meta, LogicalKeyboardKey.alt,
-            LogicalKeyboardKey.digit3):
+                LogicalKeyboardKey.digit3):
             const MarkdownFormatIntent(MarkdownFormat.heading3),
         LogicalKeySet(LogicalKeyboardKey.control, LogicalKeyboardKey.shift,
-            LogicalKeyboardKey.keyL):
+                LogicalKeyboardKey.keyL):
             const MarkdownFormatIntent(MarkdownFormat.bulletList),
         LogicalKeySet(LogicalKeyboardKey.meta, LogicalKeyboardKey.shift,
-            LogicalKeyboardKey.keyL):
+                LogicalKeyboardKey.keyL):
             const MarkdownFormatIntent(MarkdownFormat.bulletList),
         LogicalKeySet(LogicalKeyboardKey.control, LogicalKeyboardKey.shift,
-            LogicalKeyboardKey.keyO):
+                LogicalKeyboardKey.keyO):
             const MarkdownFormatIntent(MarkdownFormat.numberedList),
         LogicalKeySet(LogicalKeyboardKey.meta, LogicalKeyboardKey.shift,
-            LogicalKeyboardKey.keyO):
+                LogicalKeyboardKey.keyO):
             const MarkdownFormatIntent(MarkdownFormat.numberedList),
         LogicalKeySet(LogicalKeyboardKey.control, LogicalKeyboardKey.shift,
-            LogicalKeyboardKey.keyQ):
+                LogicalKeyboardKey.keyQ):
             const MarkdownFormatIntent(MarkdownFormat.quote),
         LogicalKeySet(LogicalKeyboardKey.meta, LogicalKeyboardKey.shift,
-            LogicalKeyboardKey.keyQ):
+                LogicalKeyboardKey.keyQ):
             const MarkdownFormatIntent(MarkdownFormat.quote),
         LogicalKeySet(LogicalKeyboardKey.control, LogicalKeyboardKey.shift,
-            LogicalKeyboardKey.keyC):
+                LogicalKeyboardKey.keyC):
             const MarkdownFormatIntent(MarkdownFormat.codeBlock),
         LogicalKeySet(LogicalKeyboardKey.meta, LogicalKeyboardKey.shift,
-            LogicalKeyboardKey.keyC):
+                LogicalKeyboardKey.keyC):
             const MarkdownFormatIntent(MarkdownFormat.codeBlock),
       };
 
@@ -1702,12 +1870,9 @@ class _NoteEditorState extends State<NoteEditor> {
     );
     final contentTop = contentBox.localToGlobal(Offset.zero).dy;
     final viewportTop = scrollBox.localToGlobal(Offset.zero).dy;
-    final target = (_scrollController.offset +
-            contentTop -
-            viewportTop +
-            caret.dy -
-            16)
-        .clamp(0.0, _scrollController.position.maxScrollExtent);
+    final target =
+        (_scrollController.offset + contentTop - viewportTop + caret.dy - 16)
+            .clamp(0.0, _scrollController.position.maxScrollExtent);
 
     await _scrollController.animateTo(
       target,
@@ -1807,45 +1972,45 @@ class _NoteEditorState extends State<NoteEditor> {
                       child: InkWell(
                         onTap: () => _jumpToHeading(index),
                         child: Container(
-                        padding: EdgeInsets.fromLTRB(
-                          12 + indent,
-                          9,
-                          12,
-                          9,
-                        ),
-                        color: active
-                            ? palette.primary.withOpacity(0.12)
-                            : Colors.transparent,
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.center,
-                          children: [
-                            Icon(
-                              Icons.subdirectory_arrow_right,
-                              size: 14,
-                              color: active
-                                  ? palette.primary
-                                  : palette.textMuted,
-                            ),
-                            const SizedBox(width: 6),
-                            Expanded(
-                              child: Text(
-                                heading.title,
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: heading.level <= 2 ? 15 : 14,
-                                  fontWeight: heading.level == 1 || active
-                                      ? FontWeight.w700
-                                      : FontWeight.w500,
-                                  color: active
-                                      ? palette.primary
-                                      : palette.textBody,
+                          padding: EdgeInsets.fromLTRB(
+                            12 + indent,
+                            9,
+                            12,
+                            9,
+                          ),
+                          color: active
+                              ? palette.primary.withOpacity(0.12)
+                              : Colors.transparent,
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.center,
+                            children: [
+                              Icon(
+                                Icons.subdirectory_arrow_right,
+                                size: 14,
+                                color: active
+                                    ? palette.primary
+                                    : palette.textMuted,
+                              ),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  heading.title,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: heading.level <= 2 ? 15 : 14,
+                                    fontWeight: heading.level == 1 || active
+                                        ? FontWeight.w700
+                                        : FontWeight.w500,
+                                    color: active
+                                        ? palette.primary
+                                        : palette.textBody,
+                                  ),
                                 ),
                               ),
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
-                      ),
                       ),
                     );
                   },
@@ -1976,8 +2141,11 @@ class _NoteEditorState extends State<NoteEditor> {
               MarkdownFormat.bold, palette),
           _formatButton(shortcutLabel('斜体 Ctrl+I'), Icons.format_italic,
               MarkdownFormat.italic, palette),
-          _formatButton(shortcutLabel('删除线 Ctrl+Shift+X'),
-              Icons.format_strikethrough, MarkdownFormat.strikethrough, palette),
+          _formatButton(
+              shortcutLabel('删除线 Ctrl+Shift+X'),
+              Icons.format_strikethrough,
+              MarkdownFormat.strikethrough,
+              palette),
           _formatButton(shortcutLabel('行内代码 Ctrl+E'), Icons.code,
               MarkdownFormat.inlineCode, palette),
           _formatButton(shortcutLabel('链接 Ctrl+K'), Icons.link,
@@ -2416,8 +2584,7 @@ class _NoteEditorState extends State<NoteEditor> {
               ),
               const Spacer(),
               if (_isEditing && _charCount > largeDocumentCharThreshold) ...[
-                Icon(Icons.info_outline,
-                    size: 13, color: palette.textMuted),
+                Icon(Icons.info_outline, size: 13, color: palette.textMuted),
                 const SizedBox(width: 4),
                 Text(
                   '大文档源码编辑可能较慢 · ',

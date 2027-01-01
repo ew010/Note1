@@ -215,7 +215,13 @@ void main() {
     await tester.tap(find.byTooltip('完成编辑'));
     await tester.pumpAndSettle();
     expect(find.byTooltip('编辑'), findsOneWidget);
-    expect(find.text('已手动编辑的标题', findRichText: true), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(NoteEditor),
+        matching: find.text('已手动编辑的标题', findRichText: true),
+      ),
+      findsOneWidget,
+    );
     expect(find.byType(TextField), findsNothing);
     expect(store.database.notes.first.isReadOnly, isTrue);
 
@@ -1007,8 +1013,12 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byTooltip('字体大小'), findsNothing);
-    expect(tester.widget<Text>(find.text('字号测试')).style?.fontSize,
-        closeTo(28, 0.001));
+    final previewTitle = find.descendant(
+      of: find.byType(NoteEditor),
+      matching: find.text('字号测试'),
+    );
+    expect(
+        tester.widget<Text>(previewTitle).style?.fontSize, closeTo(28, 0.001));
 
     await tester.tap(find.byTooltip('更多操作'));
     await tester.pumpAndSettle();
@@ -1028,8 +1038,18 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(await FontScalePreference.load(), 1.15);
-    expect(tester.widget<Text>(find.text('字号测试')).style?.fontSize,
-        closeTo(28 * 1.15, 0.001));
+    expect(
+      tester
+          .widget<Text>(
+            find.descendant(
+              of: find.byType(NoteEditor),
+              matching: find.text('字号测试'),
+            ),
+          )
+          .style
+          ?.fontSize,
+      closeTo(28 * 1.15, 0.001),
+    );
 
     await tester.tap(find.byTooltip('编辑'));
     await tester.pumpAndSettle();
@@ -1312,6 +1332,70 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('insert-image-button')), findsOneWidget);
     expect(find.byTooltip('插入图片'), findsOneWidget);
+
+    store.dispose();
+  });
+
+  testWidgets('顶部多标签可切换不同笔记并逐个关闭', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final store = await NoteStore.load();
+    final passwordService = await PasswordService.load();
+    final first = store.createNote();
+    store.updateNote(
+      first,
+      title: '标签一',
+      content: '# 内容一\n\n这是第一篇笔记',
+    );
+    final second = store.createNote();
+    store.updateNote(
+      second,
+      title: '标签二',
+      content: '# 内容二\n\n这是第二篇笔记',
+    );
+
+    await tester.pumpWidget(
+      SimpleNoteApp(store: store, passwordService: passwordService),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('标签一'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('note-tab-bar')), findsOneWidget);
+    expect(find.byKey(Key('note-tab-${first.id}')), findsOneWidget);
+    expect(
+      find.textContaining('这是第一篇笔记', findRichText: true),
+      findsOneWidget,
+    );
+
+    await tester.tap(find.byTooltip('返回列表'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('note-tab-bar')), findsNothing);
+
+    await tester.tap(find.text('标签二'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(Key('note-tab-${first.id}')), findsOneWidget);
+    expect(find.byKey(Key('note-tab-${second.id}')), findsOneWidget);
+    expect(
+      find.textContaining('这是第二篇笔记', findRichText: true),
+      findsOneWidget,
+    );
+
+    await tester.tap(find.byKey(Key('note-tab-${first.id}')));
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining('这是第一篇笔记', findRichText: true),
+      findsOneWidget,
+    );
+
+    await tester.tap(find.byKey(Key('close-tab-${second.id}')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(Key('note-tab-${second.id}')), findsNothing);
+    expect(find.byKey(Key('note-tab-${first.id}')), findsOneWidget);
+
+    await tester.tap(find.byKey(Key('close-tab-${first.id}')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('note-tab-bar')), findsNothing);
+    expect(find.text('标签一'), findsOneWidget);
 
     store.dispose();
   });
