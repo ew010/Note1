@@ -391,22 +391,22 @@ String serializeRichHtml(List<RichBlock> blocks) {
   for (final block in blocks) {
     switch (block.kind) {
       case RichBlockKind.heading1:
-        buffer.write('<h1>${_spansToHtml(block.spans)}</h1>');
+        buffer.write('<h1>${spansToHtml(block.spans)}</h1>');
         break;
       case RichBlockKind.heading2:
-        buffer.write('<h2>${_spansToHtml(block.spans)}</h2>');
+        buffer.write('<h2>${spansToHtml(block.spans)}</h2>');
         break;
       case RichBlockKind.heading3:
-        buffer.write('<h3>${_spansToHtml(block.spans)}</h3>');
+        buffer.write('<h3>${spansToHtml(block.spans)}</h3>');
         break;
       case RichBlockKind.bullet:
-        buffer.write('<ul><li>${_spansToHtml(block.spans)}</li></ul>');
+        buffer.write('<ul><li>${spansToHtml(block.spans)}</li></ul>');
         break;
       case RichBlockKind.numbered:
-        buffer.write('<ol><li>${_spansToHtml(block.spans)}</li></ol>');
+        buffer.write('<ol><li>${spansToHtml(block.spans)}</li></ol>');
         break;
       case RichBlockKind.quote:
-        buffer.write('<blockquote>${_spansToHtml(block.spans)}</blockquote>');
+        buffer.write('<blockquote>${spansToHtml(block.spans)}</blockquote>');
         break;
       case RichBlockKind.code:
         buffer.write('<pre>${_escapeHtml(block.text)}</pre>');
@@ -420,14 +420,14 @@ String serializeRichHtml(List<RichBlock> blocks) {
         );
         break;
       case RichBlockKind.paragraph:
-        buffer.write('<p>${_spansToHtml(block.spans)}</p>');
+        buffer.write('<p>${spansToHtml(block.spans)}</p>');
         break;
     }
   }
   return buffer.toString();
 }
 
-String _spansToHtml(List<RichSpan> spans) {
+String spansToHtml(List<RichSpan> spans) {
   final buffer = StringBuffer();
   for (final span in spans) {
     var out = _escapeHtml(span.text.replaceAll('\n', '<br>'));

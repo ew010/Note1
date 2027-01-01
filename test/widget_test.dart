@@ -1718,6 +1718,46 @@ void main() {
       expect(markdown, contains('# 不是标题'));
     });
 
+    test('连续画布 HTML 往返保留标题、列表、样式与内联图片', () {
+      const source =
+          '<h1>第一章</h1><p>普通与<span style="color:#E53935">红色</span>文字</p>'
+          '<ul><li>要点一</li><li>要点二</li></ul>'
+          '<blockquote>引用内容</blockquote><p><img src="images/img_a.png" alt="配图"></p>';
+      final doc = RichDocument.fromHtml(source);
+      expect(doc.text, contains('第一章\n普通与红色文字\n• 要点一\n• 要点二\n│ 引用内容\n'));
+      expect(doc.text, contains(richImagePlaceholder));
+      expect(doc.images.length, 1);
+      expect(doc.headingOffsets(), [0]);
+      expect(doc.styles.any((r) => r.style.color == '#E53935'), isTrue);
+
+      final html = doc.toHtml();
+      expect(html, contains('<h1>第一章</h1>'));
+      expect(html, contains('<span style="color:#E53935">红色</span>'));
+      expect(html, contains('<ul><li>要点一</li></ul>'));
+      expect(html, contains('<ul><li>要点二</li></ul>'));
+      expect(html, contains('<blockquote>引用内容</blockquote>'));
+      expect(html, contains('src="images/img_a.png"'));
+      expect(richHtmlImageReferences(html), ['images/img_a.png']);
+
+      // 在正文中间插入文字后，后续行格式与图片偏移保持正确
+      final edited = doc.syncText(doc.text.replaceFirst('普通与', '普通与新增'));
+      expect(edited.toHtml(), contains('<h1>第一章</h1>'));
+      expect(edited.toHtml(), contains('普通与新增'));
+      expect(edited.toHtml(), contains('<ul><li>要点二</li></ul>'));
+      expect(richHtmlImageReferences(edited.toHtml()), ['images/img_a.png']);
+
+      // 工具栏切换标题与列表格式
+      final titled = edited.setLineFormat(0, RichBlockKind.heading2);
+      expect(titled.toHtml(), contains('<h2>第一章</h2>'));
+      final listed = titled.setLineFormat(0, RichBlockKind.bullet);
+      expect(listed.toHtml(), contains('<ul><li>第一章</li></ul>'));
+
+      // 删除内联图片
+      final withoutImage = listed.removeImageAt(listed.images.first.offset);
+      expect(withoutImage.images, isEmpty);
+      expect(richHtmlImageReferences(withoutImage.toHtml()), isEmpty);
+    });
+
     test('富文本行内样式控制器按选区渲染真实颜色与字号', () {
       final controller = RichTextEditingController();
       controller.value = const TextEditingValue(
@@ -1837,7 +1877,7 @@ void main() {
       await tester.tap(find.byTooltip('编辑'));
       await tester.pumpAndSettle();
 
-      final field = find.byKey(const Key('rich-block-0'));
+      final field = find.byKey(const Key('rich-canvas-field'));
       await tester.tap(field);
       await tester.pumpAndSettle();
       tester.widget<TextField>(field).controller!.selection =
@@ -1912,7 +1952,7 @@ void main() {
       await tester.tap(find.byTooltip('编辑'));
       await tester.pumpAndSettle();
 
-      final field = find.byKey(const Key('rich-block-0'));
+      final field = find.byKey(const Key('rich-canvas-field'));
       final controller = tester.widget<TextField>(field).controller!;
 
       // 拼音组合阶段：不重建控制器，也不把拼音中间态写入正文
@@ -2022,21 +2062,30 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(RichTextEditor), findsOneWidget);
       expect(find.byKey(const Key('insert-image-button')), findsOneWidget);
-      final headingStyle = tester
-          .widget<TextField>(find.byKey(const Key('rich-block-0')))
-          .style;
-      final bodyStyle =
-          tester.widget<TextField>(find.byKey(const Key('rich-block-1'))).style;
-      expect(headingStyle?.fontSize, greaterThan(bodyStyle!.fontSize!));
+      final canvas = find.byKey(const Key('rich-canvas-field'));
+      final canvasField = tester.widget<TextField>(canvas);
+      final rendered = canvasField.controller!.buildTextSpan(
+        context: tester.element(canvas),
+        style: canvasField.style,
+        withComposing: false,
+      );
+      TextSpan spanContaining(String needle) => rendered.children!
+          .whereType<TextSpan>()
+          .firstWhere((s) => (s.text ?? '').contains(needle),
+              orElse: () => const TextSpan());
+      final headingSpan = spanContaining('章节标题');
+      final bodySpan = spanContaining('正文段落');
+      expect(headingSpan.style?.fontSize, greaterThan(bodySpan.style!.fontSize!));
 
-      await tester.enterText(
-        find.byKey(const Key('rich-block-1')),
-        '新的正文内容',
+      canvasField.controller!.value = const TextEditingValue(
+        text: '章节标题\n新的正文内容\n• 列表项',
+        selection: TextSelection.collapsed(offset: 13),
       );
       await tester.pump(const Duration(milliseconds: 500));
       await tester.pumpAndSettle();
       expect(store.noteById(note.id)?.content, contains('新的正文内容'));
       expect(store.noteById(note.id)?.content, contains('<h1>章节标题</h1>'));
+      expect(store.noteById(note.id)?.content, contains('<ul><li>列表项</li></ul>'));
 
       final richState =
           tester.state<RichTextEditorState>(find.byType(RichTextEditor));
@@ -2049,7 +2098,7 @@ void main() {
       );
       expect(find.byType(NoteImage), findsOneWidget);
 
-      await tester.tap(find.text('删除图片'));
+      await tester.tap(find.byKey(const Key('remove-inline-image')));
       await tester.pump(const Duration(milliseconds: 500));
       await tester.pumpAndSettle();
       expect(store.noteById(note.id)?.content, isNot(contains('img_rich.png')));
@@ -2132,11 +2181,11 @@ void main() {
 
       await tester.tap(find.byTooltip('编辑'));
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('rich-block-0')), findsOneWidget);
+      expect(find.byKey(const Key('rich-canvas-field')), findsOneWidget);
       expect(find.byType(TextField), findsWidgets);
 
       await tester.enterText(
-        find.byKey(const Key('rich-block-0')),
+        find.byKey(const Key('rich-canvas-field')),
         '第一篇富文本正文',
       );
       await tester.pump(const Duration(milliseconds: 500));
@@ -2151,7 +2200,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(
         tester
-            .widget<TextField>(find.byKey(const Key('rich-block-0')))
+            .widget<TextField>(find.byKey(const Key('rich-canvas-field')))
             .controller
             ?.text,
         '第一篇富文本正文',
@@ -2205,27 +2254,28 @@ void main() {
       await tester.tap(find.byTooltip('编辑'));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byKey(const Key('rich-block-0')));
-      await tester.enterText(find.byKey(const Key('rich-block-0')), '第一段');
+      final canvas = find.byKey(const Key('rich-canvas-field'));
+      await tester.tap(canvas);
+      await tester.enterText(canvas, '第一段');
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pumpAndSettle();
       // 模拟输入法在行尾插入换行（软键盘换行直接写入 TextEditingValue）。
-      final firstController = tester
-          .widget<TextField>(find.byKey(const Key('rich-block-0')))
-          .controller!;
-      firstController.value = firstController.value.copyWith(
+      final controller = tester.widget<TextField>(canvas).controller!;
+      controller.value = controller.value.copyWith(
         text: '第一段\n',
         selection: const TextSelection.collapsed(offset: 4),
       );
       await tester.pump(const Duration(milliseconds: 400));
       await tester.pumpAndSettle();
 
-      expect(find.byKey(const Key('rich-block-1')), findsOneWidget);
-      await tester.enterText(find.byKey(const Key('rich-block-1')), '第二段');
+      controller.value = controller.value.copyWith(
+        text: '第一段\n第二段',
+        selection: const TextSelection.collapsed(offset: 7),
+      );
       await tester.pump(const Duration(milliseconds: 500));
       await tester.pumpAndSettle();
-      expect(store.noteById(note.id)?.content, contains('第一段'));
-      expect(store.noteById(note.id)?.content, contains('第二段'));
+      expect(store.noteById(note.id)?.content, contains('<p>第一段</p>'));
+      expect(store.noteById(note.id)?.content, contains('<p>第二段</p>'));
 
       store.dispose();
     });
